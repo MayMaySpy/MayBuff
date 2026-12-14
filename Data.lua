@@ -138,7 +138,19 @@ D.FLASKS = {
   { 13512, 17628 }, -- Flask of Supreme Power
   { 13511, 17627 }, -- Flask of Distilled Wisdom
   { 13513, 17629 }, -- Flask of Chromatic Resistance
+  -- WoW: Forever's Hyjal flasks (patch 1.60.1): Stamina everywhere, a bonus in
+  -- Mount Hyjal, Hyjal Summit and the Barrow Deeps. Their buff IDs are not
+  -- known: MayBuff finds the buff by the name of the flask's use spell.
+  { 274273 }, -- Flask of Natural Accuracy (hit)
+  { 274274 }, -- Flask of Natural Aggression (crit)
+  { 274275 }, -- Flask of Natural Precision (no dodge or parry)
+  { 274276 }, -- Flask of Natural Swiftness (haste)
 }
+D.NATURAL_FLASKS = { [274273] = true, [274274] = true, [274275] = true, [274276] = true }
+
+-- Where the Natural flasks' bonus works (English zone names; matched as part
+-- of the zone's name).
+D.HYJAL_ZONES = { "Hyjal", "Barrow Deeps" }
 
 -- Every food and drink that gives Well Fed here uses a spell of one of these
 -- two names ("Nutritious Food" / "Nutritious Drink" families): MayBuff finds

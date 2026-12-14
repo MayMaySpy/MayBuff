@@ -26,7 +26,10 @@ please? Thanks!"), at most once every 15 seconds.
 - **Well Fed**: missing, or running out (see the warning time below).
   The click eats the best Well Fed food in your bags (MayBuff finds them
   itself). With no such food it hides, or shows a grey reminder if you prefer.
-- **Flask**: no flask active and you carry one. Pick a flask or take any.
+- **Flask**: no flask active and you carry one. Pick a flask, or let it take
+  the best for where you are: one of the Hyjal flasks (Flask of Natural
+  Accuracy, Aggression, Precision or Swiftness) in Mount Hyjal, Hyjal Summit
+  and the Barrow Deeps, a classic flask everywhere else.
 - **Drink**: none of Rumsey Rum Black Label, Gordok Green Grog or Kreeg's Stout
   Beatdown is up and you carry one. They stack with elixirs and flasks.
 - **Dragonbreath Chili** (off until you switch it on): its own buff, on top of

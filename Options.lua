@@ -328,7 +328,9 @@ local DESC = {
   ["cons:food"] = "Shows while you have no Well Fed buff (or, if set, shortly before it runs out). "
     .. "Click the icon to eat the best Well Fed food in your bags. To always eat a certain food first, "
     .. "add it under Edit categories, Well Fed foods.",
-  ["cons:flask"] = "Shows while no flask is active and you carry one. Click the icon to drink it.",
+  ["cons:flask"] = "Shows while no flask is active and you carry one. Click the icon to drink it. \"Best for "
+    .. "where I am\" takes a Hyjal (Natural) flask in Mount Hyjal, Hyjal Summit and the Barrow Deeps, and a "
+    .. "classic flask everywhere else.",
   ["cons:chili"] = "Shows while Dragonbreath Chili's buff is not up and you carry some. It stacks with Well "
     .. "Fed: eat your food first, then use the chili close to the pull, as it lasts only 10 minutes.",
   ["cons:drink"] = "Shows while none of these drink buffs is up (Rumsey Rum Black Label, Gordok Green Grog, "
@@ -487,7 +489,7 @@ end
 ---------------------------------------------------------------------------
 
 local function FlaskChoices()
-  local t = { { "auto", "Any flask in my bags" } }
+  local t = { { "auto", "Best for where I am" } }
   for _, e in ipairs(ns.CatEntries("flask")) do
     if e.item then t[#t + 1] = { e.item, ItemName(e.item) or ("Item " .. e.item) } end
   end
@@ -988,7 +990,7 @@ local function BuildEditPage(page)
         local ids = {}
         if e.item then ids[#ids + 1] = "item " .. e.item end
         if e.buff then ids[#ids + 1] = "buff " .. e.buff
-        elseif c.kind == "items" then ids[#ids + 1] = "|cffffcc00no buff|r" end
+        elseif c.kind == "items" then ids[#ids + 1] = "|cff999999buff found by name|r" end
         l.ids:SetText(table.concat(ids, "  "))
         if e.removed then
           l.tag:SetText("|cff888888removed|r")

@@ -669,15 +669,36 @@ local function PickWeaponItem(slot, choice)
   end
 end
 
--- Dragonbreath Chili: its buff by ID, else by the name of the item's use spell.
-local function ChiliAura()
-  local a = AnyPlayerAura(CatBuffs("chili"))
-  if a ~= false then return a end
+-- The buff of an item category that is up: by its buff IDs, else by the
+-- names of its items' use spells (for items whose buff ID is not known, like
+-- the Hyjal flasks, or that differs). A removed built-in still counts.
+local function CatAura(key)
+  local a = AnyPlayerAura(CatBuffs(key))
+  if a then return a end
+  local c = CATS[key]
   local f = (C_Item and C_Item.GetItemSpell) or GetItemSpell
-  for _, id in ipairs(CatItems("chili")) do
-    local name = f and f(id)
-    local byName = name and AuraByName("player", name)
-    if byName then return byName end
+  if not c or not f then return a end
+  local items, seen = {}, {}
+  for _, e in ipairs(ns.CatEntries(key)) do items[#items + 1] = e.item end
+  for _, e in ipairs(c.builtin) do items[#items + 1] = e.item end
+  for _, id in ipairs(items) do
+    local name = id and f(id)
+    if name and not seen[name] then
+      seen[name] = true
+      local b = AuraByName("player", name)
+      if b then return b end
+      if b == nil then a = nil end -- not sure
+    end
+  end
+  return a
+end
+
+local function ChiliAura() return CatAura("chili") end
+
+local function InHyjal()
+  local zone = GetRealZoneText and GetRealZoneText() or ""
+  for _, z in ipairs(D.HYJAL_ZONES) do
+    if zone:find(z, 1, true) then return true end
   end
   return false
 end
@@ -753,7 +774,7 @@ local function CollectCons(out)
   end
 
   local flaskAura = When(c.flask and not dismissed["cons:flask"],
-    function() return AnyPlayerAura(CatBuffs("flask")) end)
+    function() return CatAura("flask") end)
   local flaskLeft = Expiring(flaskAura, "cons:flask")
   if flaskAura == false or flaskLeft then
     local item
@@ -761,7 +782,15 @@ local function CollectCons(out)
     for _, id in ipairs(flasks) do
       if id == CDB.flask and ItemCount(id) > 0 and ItemUsable(id) then item = id end
     end
-    item = item or BestItem(flasks)
+    -- "Any": a Hyjal (Natural) flask in its zones, a classic one elsewhere,
+    -- else whichever you carry.
+    if not item then
+      local hyjal, fit = InHyjal(), {}
+      for _, id in ipairs(flasks) do
+        if (D.NATURAL_FLASKS[id] == true) == hyjal then fit[#fit + 1] = id end
+      end
+      item = BestItem(fit) or BestItem(flasks)
+    end
     if item then
       out[#out + 1] = {
         key = "cons:flask", type = "item", item = item, icon = ItemIcon(item), label = "Flask",
@@ -779,7 +808,7 @@ local function CollectCons(out)
   end
   local drinkUp = When(c.drink and not dismissed["cons:drink"], function()
     if pickedDrink then return PlayerAura(pickedDrink.buff) end
-    return AnyPlayerAura(CatBuffs("drink"))
+    return CatAura("drink")
   end)
   local drinkLeft = Expiring(drinkUp, "cons:drink")
   if drinkUp == false or drinkLeft then
@@ -1368,8 +1397,8 @@ local function NoteCombatEnds()
   if not c.enabled or not WhereOK(c.where) then return end
   local function on(key, flag) return flag and not dismissed[key] end
   if on("cons:food", c.wellFed) then NoteEnd("cons:food", WellFedAura()) end
-  if on("cons:flask", c.flask) then NoteEnd("cons:flask", AnyPlayerAura(CatBuffs("flask"))) end
-  if on("cons:drink", c.drink) then NoteEnd("cons:drink", AnyPlayerAura(CatBuffs("drink"))) end
+  if on("cons:flask", c.flask) then NoteEnd("cons:flask", CatAura("flask")) end
+  if on("cons:drink", c.drink) then NoteEnd("cons:drink", CatAura("drink")) end
   if on("cons:chili", c.chili) then NoteEnd("cons:chili", ChiliAura()) end
   if on("cons:camp", c.camp) then NoteEnd("cons:camp", PlayerAura(D.CAMP_BENEFITS)) end
   if on("cons:censer", c.censer) then NoteEnd("cons:censer", PlayerAura(D.CENSER_BUFF)) end

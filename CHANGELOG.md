@@ -10,7 +10,7 @@ in the README).
 - Click a buff a groupmate can give you to ask your party or raid for your
   missing buffs in chat.
 - Consumable reminders: Well Fed (a click eats the best Well Fed food in your
-  bags), flasks, drinks (Rumsey Rum, Gordok Green Grog, Kreeg's Stout),
+  bags), flasks (including the Hyjal flasks, preferred in their zones), drinks (Rumsey Rum, Gordok Green Grog, Kreeg's Stout),
   Dragonbreath Chili,
   elixirs and scrolls per stat, weapon stones and oils for the main hand and off
   hand (an icon each, MH and OH), Camp Benefits and the
