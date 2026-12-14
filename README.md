@@ -54,7 +54,8 @@ sections, the Enabled switch, and the Preview and Lock buttons:
   the row it shows in. Hover a reminder to see when it shows and what a click
   does.
 - **Rows & order**: pick a row to change its icon size, spacing, grow
-  direction, names under the icons, glow (marching ants, soft pulse or thin
+  direction, names under the icons, icons per line (after that many the row
+  wraps onto a new line, going down or up), glow (marching ants, soft pulse or thin
   border, in a colour you choose) and warning time: how many minutes before a
   buff, flask, elixir, drink or weapon oil runs out its icon shows again, with
   the time left on it. Add up to 6 rows or remove any of them. Each row

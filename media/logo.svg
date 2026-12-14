@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1c2029"/>
+      <stop offset="1" stop-color="#0c0d11"/>
+    </linearGradient>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#262b36"/>
+      <stop offset="1" stop-color="#16181e"/>
+    </linearGradient>
+    <linearGradient id="arrow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#7cc0ff"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#45a0ff" stop-opacity="0.55"/>
+      <stop offset="0.6" stop-color="#45a0ff" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#45a0ff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- background -->
+  <rect x="0" y="0" width="1024" height="1024" rx="200" fill="url(#bg)"/>
+  <rect x="6" y="6" width="1012" height="1012" rx="196" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="4"/>
+
+  <!-- side tiles: a row of reminders -->
+  <g opacity="0.85">
+    <rect x="96" y="372" width="200" height="200" rx="34" fill="url(#tile)" stroke="#ffffff" stroke-opacity="0.12" stroke-width="4"/>
+    <!-- flask -->
+    <path d="M176 412 h40 v44 l46 70 a26 26 0 0 1 -22 40 h-88 a26 26 0 0 1 -22 -40 l46 -70 z"
+          fill="none" stroke="#9aa3b5" stroke-width="12" stroke-linejoin="round"/>
+    <path d="M150 512 h92 l20 30 a14 14 0 0 1 -12 22 h-108 a14 14 0 0 1 -12 -22 z" fill="#45a0ff" opacity="0.85"/>
+
+    <rect x="728" y="372" width="200" height="200" rx="34" fill="url(#tile)" stroke="#ffffff" stroke-opacity="0.12" stroke-width="4"/>
+    <!-- whetstone / gem -->
+    <path d="M828 410 l62 62 l-62 62 l-62 -62 z" fill="none" stroke="#9aa3b5" stroke-width="12" stroke-linejoin="round"/>
+    <path d="M828 440 l32 32 l-32 32 l-32 -32 z" fill="#45a0ff" opacity="0.85"/>
+  </g>
+
+  <!-- centre tile with glow -->
+  <circle cx="512" cy="472" r="300" fill="url(#halo)"/>
+  <rect x="352" y="312" width="320" height="320" rx="52" fill="url(#tile)"/>
+  <rect x="352" y="312" width="320" height="320" rx="52" fill="none" stroke="#45a0ff" stroke-width="14"/>
+  <!-- up arrow: a buff -->
+  <path d="M512 372 L612 488 H556 V576 H468 V488 H412 Z" fill="url(#arrow)" stroke-linejoin="round"/>
+
+  <!-- name -->
+  <text x="512" y="832" text-anchor="middle" font-family="Avenir Next, Avenir, Helvetica Neue, sans-serif"
+        font-weight="700" font-size="150" letter-spacing="2">
+    <tspan fill="#ffffff">May</tspan><tspan fill="#45a0ff">Buff</tspan>
+  </text>
+</svg>

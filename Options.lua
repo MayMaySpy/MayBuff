@@ -159,7 +159,7 @@ local function check(parent, text, x, y, get, set, tipTitle, tipText)
 end
 
 -- "-  value  +"
-local function stepper(parent, text, x, y, min, max, step, get, set, labelW)
+local function stepper(parent, text, x, y, min, max, step, get, set, labelW, fmt)
   local fs = label(parent, text)
   fs:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y - 5)
   local minus = button(parent, "-", 24, 22)
@@ -174,7 +174,7 @@ local function stepper(parent, text, x, y, min, max, step, get, set, labelW)
   val:SetPoint("LEFT", minus, "RIGHT", 2, 0)
   local plus = button(parent, "+", 24, 22)
   plus:SetPoint("LEFT", val, "RIGHT", 2, 0)
-  local function show() val:SetText(get()) end
+  local function show() val:SetText(fmt and fmt(get()) or get()) end
   minus:SetScript("OnClick", function() set(math.max(min, get() - step)); changed() end)
   plus:SetScript("OnClick", function() set(math.min(max, get() + step)); changed() end)
   syncs[#syncs + 1] = show
@@ -658,6 +658,11 @@ local function BuildRowsPage(page)
   check(c2, "Names under the icons", IN, ly - LH * 3,
     function() return Row() and Row().labels end, function(v) Row().labels = v end,
     "Names", "Shows a short name under each icon of this row.")
+  local perPlus = stepper(c2, "Icons per line", IN, ly - LH * 4, 0, 20, 1,
+    function() return Row() and Row().perLine or 0 end, function(v) Row().perLine = v end, labelW,
+    function(v) return v == 0 and "All" or v end)
+  tooltip(perPlus, "Icons per line", "After this many icons the row starts a new line. "
+    .. "\"All\" keeps every icon on one line.")
   -- right column
   stepper(c2, "Warn (minutes)", x2, ly, 0, 60, 1,
     function() return Row() and Row().warn or 0 end, function(v) Row().warn = v end, labelW)
@@ -675,11 +680,15 @@ local function BuildRowsPage(page)
   end
   local colourDrop = dropdown(c2, 130, x2 + labelW, ly - LH * 3, colours,
     function() return Row() and Row().glowColor or "gold" end, function(v) Row().glowColor = v end)
-  c2:SetHeight(-(ly - LH * 3) + LH + 8)
+  name("New lines go", x2, ly - LH * 4)
+  local dirDrop = dropdown(c2, 130, x2 + labelW, ly - LH * 4, { { "DOWN", "Down" }, { "UP", "Up" } },
+    function() return Row() and Row().lineDir or "DOWN" end, function(v) Row().lineDir = v end)
+  c2:SetHeight(-(ly - LH * 4) + LH + 8)
   syncs[#syncs + 1] = function()
     c2.title:SetText("Row " .. sel)
     del:SetEnabled(#DB().rows > 1)
     colourDrop:SetEnabled(Row() and Row().glowStyle ~= "none")
+    dirDrop:SetEnabled(Row() and (Row().perLine or 0) > 0)
   end
   y = y - c2:GetHeight() - GAP
 

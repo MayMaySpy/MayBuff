@@ -6,6 +6,7 @@
 ## Version: @project-version@
 ## SavedVariables: MayBuffDB
 ## SavedVariablesPerCharacter: MayBuffCharDB
+## X-Curse-Project-ID: 1875234
 Data.lua
 MayBuff.lua
 Options.lua

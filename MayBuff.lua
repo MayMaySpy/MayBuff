@@ -892,8 +892,10 @@ local MAX_ROWS = 6
 ns.MAX_ROWS = MAX_ROWS
 -- warn: minutes before a buff runs out that its reminder shows again (0:
 -- only once it is gone). glowStyle/glowColor: see ns.GLOW_STYLES/COLORS.
+-- perLine: icons on a line before the row starts a new one (0: no limit);
+-- lineDir: whether new lines go "DOWN" or "UP".
 local ROW_DEFAULTS = { size = 40, spacing = 8, grow = "CENTER", labels = true, warn = 0,
-  glowStyle = "none", glowColor = "gold" }
+  glowStyle = "none", glowColor = "gold", perLine = 0, lineDir = "DOWN" }
 
 local function NewRow(i)
   local r = { pos = { "CENTER", "CENTER", 0, 200 - (i - 1) * 84 } }
@@ -1239,10 +1241,39 @@ local function Apply(b, e, row)
   b:Show()
 end
 
+-- A row's lines: how many icons fit on one, and how far apart lines are
+-- (an icon, the gap, and room for the names that hang below it).
+local function Lines(row, n)
+  local per = (row.perLine or 0) > 0 and math.min(row.perLine, math.max(n, 1)) or math.max(n, 1)
+  local lineStep = row.size + row.spacing + (row.labels and 22 or 0)
+  return per, lineStep, math.max(math.ceil(n / per), 1)
+end
+
+-- Puts icon i of n in its place in the row: lines of up to row.perLine
+-- icons, each line grown like the row (centred lines centre on their own).
+local function PlaceIcon(f, anchor, row, i, n)
+  local size, gap = row.size, row.spacing
+  local per, lineStep = Lines(row, n)
+  local line, col = math.floor((i - 1) / per), (i - 1) % per
+  local x = col * (size + gap)
+  local y = line * lineStep * (row.lineDir == "UP" and 1 or -1)
+  f:ClearAllPoints()
+  if row.grow == "RIGHT" then
+    f:SetPoint("LEFT", anchor, "LEFT", x, y)
+  elseif row.grow == "LEFT" then
+    f:SetPoint("RIGHT", anchor, "RIGHT", -x, y)
+  else
+    local inLine = math.min(per, n - line * per)
+    local width = inLine * size + (inLine - 1) * gap
+    f:SetPoint("CENTER", anchor, "CENTER", -width / 2 + size / 2 + x, y)
+  end
+end
+
 local function Layout(bar, row)
   local size, gap = row.size, row.spacing
   local n = bar.shown
-  local width = n * size + math.max(n - 1, 0) * gap
+  local per, lineStep, lines = Lines(row, n)
+  local width = per * size + math.max(per - 1, 0) * gap
   bar.anchor:SetSize(size, size)
   for i = 1, n do
     local b = bar.buttons[i]
@@ -1251,22 +1282,15 @@ local function Layout(bar, row)
     -- so it never runs into its neighbour.
     b.label:SetWidth(size + gap)
     SizeGlow(b)
-    b:ClearAllPoints()
-    local step = (i - 1) * (size + gap)
-    if row.grow == "RIGHT" then
-      b:SetPoint("LEFT", bar.anchor, "LEFT", step, 0)
-    elseif row.grow == "LEFT" then
-      b:SetPoint("RIGHT", bar.anchor, "RIGHT", -step, 0)
-    else
-      b:SetPoint("CENTER", bar.anchor, "CENTER", -width / 2 + size / 2 + step, 0)
-    end
+    PlaceIcon(b, bar.anchor, row, i, n)
   end
   local side = row.grow == "RIGHT" and "LEFT" or row.grow == "LEFT" and "RIGHT" or "CENTER"
   -- The drag handle is a strip just above the icons (their labels hang
-  -- below), so it never covers them.
+  -- below), so it never covers them; above the top line when lines go up.
+  local up = row.lineDir == "UP" and (lines - 1) * lineStep or 0
   bar.mover:ClearAllPoints()
   bar.mover:SetPoint("BOTTOM" .. (side == "CENTER" and "" or side), bar.anchor,
-    "TOP" .. (side == "CENTER" and "" or side), 0, 2)
+    "TOP" .. (side == "CENTER" and "" or side), 0, 2 + up)
   bar.mover:SetSize(math.max(width, 140), 16)
 end
 
@@ -1274,6 +1298,7 @@ end
 -- buttons alone.
 local function Signature(list, row)
   local parts = { row.size, row.spacing, row.grow, tostring(row.labels), tostring(row.glowStyle),
+    tostring(row.perLine), tostring(row.lineDir),
     tostring(row.glowColor), tostring(row.warn), tostring(previewing) }
   for _, e in ipairs(list) do
     parts[#parts + 1] = table.concat({ e.key, tostring(e.type), tostring(e.spell), tostring(e.unit),
@@ -1477,7 +1502,6 @@ local function CombatCheck()
     cb.anchor:Show()
     local list = lists[i]
     local size, gap = row.size, row.spacing
-    local width = #list * size + math.max(#list - 1, 0) * gap
     for n, key in ipairs(list) do
       local f = cb.icons[n] or CombatIcon(cb)
       local r = BY_KEY[key]
@@ -1488,15 +1512,7 @@ local function CombatCheck()
       f.label:SetText(row.labels and (r and r.short or key) or "")
       SetGlow(f, "border", "red")
       SizeGlow(f)
-      f:ClearAllPoints()
-      local step = (n - 1) * (size + gap)
-      if row.grow == "RIGHT" then
-        f:SetPoint("LEFT", cb.anchor, "LEFT", step, 0)
-      elseif row.grow == "LEFT" then
-        f:SetPoint("RIGHT", cb.anchor, "RIGHT", -step, 0)
-      else
-        f:SetPoint("CENTER", cb.anchor, "CENTER", -width / 2 + size / 2 + step, 0)
-      end
+      PlaceIcon(f, cb.anchor, row, n, #list)
       f:Show()
     end
     for n = #list + 1, #cb.icons do cb.icons[n]:Hide() end

@@ -19,7 +19,8 @@ in the README).
   loading screen.
 - In combat, look-only icons for buffs that run out during the fight.
 - Icons sit in rows that each move on their own (up to 6). Every reminder picks
-  its row, each row has its own icon size, spacing, grow direction, labels,
+  its row, each row has its own icon size, spacing, grow direction, icons per
+  line (wraps onto new lines), labels,
   glow (style and colour) and a warning time that shows a buff again shortly
   before it runs out,
   and you set the order of the icons in each row.
