@@ -1,0 +1,30 @@
+# Changelog
+
+## 0.1.0 (unreleased)
+
+First version. Modelled on the Aura Buff Reminders of EllesmereUI (see Credits
+in the README).
+
+- Raid buff reminders for the buffs you can cast, counting groupmates in range
+  (12/15 on the icon, or the number missing).
+- Click a buff a groupmate can give you to ask your party or raid for your
+  missing buffs in chat.
+- Consumable reminders: Well Fed (a click eats the best Well Fed food in your
+  bags), flasks, drinks (Rumsey Rum, Gordok Green Grog, Kreeg's Stout),
+  Dragonbreath Chili,
+  elixirs and scrolls per stat, weapon stones and oils for the main hand and off
+  hand (an icon each, MH and OH), Camp Benefits and the
+  Arcane Censer.
+- Click an icon to cast or use it, middle-click to hide it until the next
+  loading screen.
+- In combat, look-only icons for buffs that run out during the fight.
+- Icons sit in rows that each move on their own (up to 6). Every reminder picks
+  its row, each row has its own icon size, spacing, grow direction, labels,
+  glow (style and colour) and a warning time that shows a buff again shortly
+  before it runs out,
+  and you set the order of the icons in each row.
+- Settings window with `/maybuff`: a flat dark window with a sidebar, toggle
+  switches and a Preview that shows every
+  switched-on reminder so you can see and arrange the layout.
+- Edit what is inside each category: add or remove flasks, drinks, elixirs,
+  weapon oils, foods and food buffs, or restore the defaults.

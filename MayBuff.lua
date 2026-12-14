@@ -1,0 +1,1770 @@
+-- MayBuff: reminders for missing raid buffs and consumables (WoW Forever).
+--
+-- Rows of icons show what is missing; each row moves on its own, and each
+-- reminder can be put in any row. Click an icon to cast the buff or use the
+-- item, middle-click it to hide it until the next loading screen. The rows
+-- hide in combat (clickable icons cannot change there) and fill in again as
+-- soon as combat ends.
+--
+-- /maybuff          open settings
+-- /maybuff unlock   show boxes to drag the rows; /maybuff lock to fix them
+-- /maybuff reset    put the rows back in the middle of the screen
+
+local ADDON, ns = ...
+local D = ns.D
+local TAG = "|cff66ccffMayBuff:|r "
+ns.TAG = TAG
+
+local DEFAULTS = {
+  enabled = true,
+  locked = true,
+  combatWarn = true,  -- look-only icons in combat for buffs that run out mid-fight
+  assign = {},        -- reminder key -> row number (rows themselves: SetupRows)
+  order = {},         -- reminder keys in the order their icons show (ns.OrderedKeys)
+  cats = {},          -- the user's changes to the item categories (ns.CatEntries)
+  raid = {
+    enabled = true,
+    buffs = { fort = true, motw = true, ai = true, spirit = true, shadowprot = false, bshout = true },
+    checkGroup = true,   -- count groupmates in range, not just yourself
+    countStyle = "have", -- in a group: "have" shows buffed/total (12/15), "missing" how many lack it
+    fromOthers = false,  -- remind me of buffs a groupmate of that class can give
+    where = { world = true, dungeon = true, raid = true },
+  },
+  cons = {
+    enabled = true,
+    wellFed = true,
+    foodHideNone = true, -- no Well Fed reminder while you carry no Well Fed food
+    flask = true,
+    drink = true,        -- Rumsey Rum, Gordok Green Grog, Kreeg's Stout
+    elixirs = true,
+    weapon = true,
+    weaponOH = true,     -- also the off hand (when it holds a weapon)
+    chili = false,       -- Dragonbreath Chili (stacks with Well Fed)
+    camp = false,
+    censer = true,
+    where = { world = false, dungeon = true, raid = true },
+  },
+}
+local CHAR_DEFAULTS = {
+  stats = {},          -- stat key -> true: remind me of that elixir or scroll
+  weapon = "auto",     -- main hand: weapon item group key, or "auto"
+  weaponOH = "auto",   -- off hand: weapon item group key, or "auto"
+  drink = "auto",      -- drink item ID, or "auto"
+  flask = "auto",      -- flask item ID to use, or "auto" (the first one in your bags)
+}
+
+local DB, CDB
+local myClass
+local dismissed = {}   -- entry key -> true until the next loading screen
+
+---------------------------------------------------------------------------
+-- Game API helpers (each guarded: this client mixes old and new APIs)
+---------------------------------------------------------------------------
+
+local function secret(v) return issecretvalue ~= nil and issecretvalue(v) end
+
+local function SpellName(id)
+  if C_Spell and C_Spell.GetSpellName then return C_Spell.GetSpellName(id) end
+  return GetSpellInfo and (GetSpellInfo(id))
+end
+
+local function SpellIcon(id)
+  if C_Spell and C_Spell.GetSpellTexture then return C_Spell.GetSpellTexture(id) end
+  return GetSpellTexture and GetSpellTexture(id)
+end
+
+local function ItemIcon(id)
+  if C_Item and C_Item.GetItemIconByID then return C_Item.GetItemIconByID(id) end
+  return GetItemIcon and GetItemIcon(id)
+end
+
+local function Known(id)
+  if C_SpellBook and C_SpellBook.IsSpellKnown then
+    return C_SpellBook.IsSpellKnown(id)
+      or (C_SpellBook.IsSpellInSpellBook and Enum and Enum.SpellBookSpellBank
+        and C_SpellBook.IsSpellInSpellBook(id, Enum.SpellBookSpellBank.Player, false))
+  end
+  return IsSpellKnown and IsSpellKnown(id)
+end
+
+-- The highest known spell of a list ordered lowest rank first.
+local function Highest(list)
+  for i = #list, 1, -1 do
+    if Known(list[i]) then return list[i] end
+  end
+end
+
+local function SpellUsable(id)
+  local f = (C_Spell and C_Spell.IsSpellUsable) or IsUsableSpell
+  if not f then return true end
+  local usable, noMana = f(id)
+  if secret(usable) or secret(noMana) then return false end
+  return usable or noMana
+end
+
+local function ItemCount(id)
+  local f = (C_Item and C_Item.GetItemCount) or GetItemCount
+  return f and f(id) or 0
+end
+
+local function ItemUsable(id)
+  local f = (C_Item and C_Item.IsUsableItem) or IsUsableItem
+  if not f then return true end
+  local usable, noMana = f(id)
+  return usable or noMana
+end
+
+-- The best item of a list ({ itemID, ... } entries, strongest first) that is
+-- in the bags and usable at this level.
+local function BestItem(list)
+  for _, e in ipairs(list) do
+    local id = type(e) == "table" and e[1] or e
+    if ItemCount(id) > 0 and ItemUsable(id) then return id end
+  end
+end
+
+-- Aura reads: the aura's data, false while it is not up, nil while the game
+-- does not let us read it (then no reminder shows: no false alarms).
+local function AuraByName(unit, name)
+  if not name then return nil end
+  if C_UnitAuras and C_UnitAuras.GetAuraDataBySpellName then
+    local ok, aura = pcall(C_UnitAuras.GetAuraDataBySpellName, unit, name, "HELPFUL")
+    if not ok or secret(aura) then return nil end
+    return aura or false
+  end
+  if AuraUtil and AuraUtil.FindAuraByName then
+    local n, _, _, _, duration, expirationTime = AuraUtil.FindAuraByName(name, unit, "HELPFUL")
+    if n then return { duration = duration, expirationTime = expirationTime } end
+    return false
+  end
+end
+
+local function PlayerAura(id)
+  if C_UnitAuras and C_UnitAuras.GetPlayerAuraBySpellID then
+    local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, id)
+    if not ok or secret(aura) then return nil end
+    return aura or false
+  end
+  return AuraByName("player", SpellName(id))
+end
+
+-- The first of a list of spell IDs that is up on the player.
+local function AnyPlayerAura(list)
+  local unknown = false
+  for _, id in ipairs(list) do
+    local a = PlayerAura(id)
+    if a then return a end
+    if a == nil then unknown = true end
+  end
+  if unknown then return nil end
+  return false
+end
+
+-- Whether a unit has a raid buff (any rank, group version, any caster).
+local famNames = {}
+local function BuffOn(unit, b)
+  local names = famNames[b]
+  if not names then
+    names = {}
+    for i, id in ipairs(b.names) do
+      local n = SpellName(id)
+      if not n then return nil end -- not loaded yet: ask again next time
+      names[i] = n
+    end
+    famNames[b] = names
+  end
+  local unknown = false
+  for _, n in ipairs(names) do
+    local a = AuraByName(unit, n)
+    if a then return a end
+    if a == nil then unknown = true end
+  end
+  if unknown then return nil end
+  return false
+end
+
+local function BuffByKey(key)
+  for _, b in ipairs(D.RAID_BUFFS) do
+    if b.key == key then return b end
+  end
+end
+
+local function Serves(b, class) return not b.serves or b.serves[class] == true end
+
+local function InstanceKind()
+  local _, t = IsInInstance()
+  if t == "party" then return "dungeon" end
+  if t == "raid" then return "raid" end
+  if t == "pvp" or t == "arena" then return "pvp" end
+  return "world"
+end
+
+local function WhereOK(where)
+  local kind = InstanceKind()
+  return kind ~= "pvp" and where[kind] == true
+end
+
+---------------------------------------------------------------------------
+-- Group
+---------------------------------------------------------------------------
+
+local units = {}
+local function GroupUnits()
+  wipe(units)
+  if IsInRaid() then
+    for i = 1, GetNumGroupMembers() do units[#units + 1] = "raid" .. i end
+  else
+    units[1] = "player"
+    for i = 1, GetNumSubgroupMembers() do units[#units + 1] = "party" .. i end
+  end
+  return units
+end
+
+local function MySubgroup()
+  if not IsInRaid() then return nil end
+  for i = 1, GetNumGroupMembers() do
+    if UnitIsUnit("raid" .. i, "player") then
+      return select(3, GetRaidRosterInfo(i))
+    end
+  end
+end
+
+-- In range for the buff: the spell's own range when the game tells us, else
+-- the usual group range check.
+local function InRange(unit, spell)
+  if UnitIsUnit(unit, "player") then return true end
+  if spell and C_Spell and C_Spell.IsSpellInRange then
+    local ok, r = pcall(C_Spell.IsSpellInRange, spell, unit)
+    if ok and not secret(r) and r ~= nil then return r == true end
+  end
+  local ok, inRange, checked = pcall(UnitInRange, unit)
+  if not ok or secret(inRange) or secret(checked) then return false end
+  if checked then return inRange and true or false end
+  return UnitIsVisible(unit) and true or false
+end
+
+-- Seconds left on an aura when that is under its row's warning time, else
+-- nil (no warning set, no end time, or plenty left).
+local function Expiring(aura, key)
+  if type(aura) ~= "table" or not ns.RowOf then return nil end
+  local row = DB.rows[ns.RowOf(key)]
+  local warn = row and (row.warn or 0) * 60 or 0
+  if warn <= 0 then return nil end
+  local exp = aura.expirationTime
+  if not exp or secret(exp) or exp <= 0 then return nil end
+  local left = exp - GetTime()
+  if left > 0 and left < warn then return left end
+end
+
+local function FmtLeft(left)
+  if left >= 60 then return math.ceil(left / 60) .. "m" end
+  return math.floor(left) .. "s"
+end
+
+local function Buffable(unit)
+  return UnitExists(unit) and UnitIsPlayer(unit) and UnitIsConnected(unit)
+    and not UnitIsDeadOrGhost(unit)
+end
+
+-- Groupmates in range who benefit: how many have the buff, how many in all,
+-- and the first one without it.
+local function Coverage(b, rangeSpell, key)
+  local have, total, first = 0, 0, nil
+  local sub = b.party and MySubgroup()
+  for i, u in ipairs(GroupUnits()) do
+    local ok = Buffable(u)
+    if ok and sub then ok = select(3, GetRaidRosterInfo(i)) == sub end
+    if ok and Serves(b, select(2, UnitClass(u))) and InRange(u, rangeSpell) then
+      local on = BuffOn(u, b)
+      if on and Expiring(on, key) then on = false end -- running out: counts as missing
+      if on ~= nil then
+        total = total + 1
+        if on then have = have + 1 elseif not first then first = u end
+      end
+    end
+  end
+  return have, total, first
+end
+
+-- Classes of the other groupmates (connected).
+local function GroupClasses()
+  local set = {}
+  for _, u in ipairs(GroupUnits()) do
+    if not UnitIsUnit(u, "player") and UnitExists(u) and UnitIsConnected(u) then
+      local _, c = UnitClass(u)
+      if c then set[c] = true end
+    end
+  end
+  return set
+end
+
+---------------------------------------------------------------------------
+-- Collecting what is missing
+--   entry = { key, type ("spell"/"item"/"macro"/nil), spell, unit, item,
+--             macro, icon, label, count, tipSpell, tipItem, note }
+---------------------------------------------------------------------------
+
+local GROUP_CAST_MIN = 3 -- missing members before the group version (and its reagent) is used
+
+local function CollectRaid(out)
+  local rb = DB.raid
+  if not rb.enabled or not WhereOK(rb.where) then return end
+  local grouped = IsInGroup()
+  local others = rb.fromOthers and grouped and GroupClasses() or nil
+  for _, b in ipairs(D.RAID_BUFFS) do
+    local key = "raid:" .. b.key
+    if rb.buffs[b.key] and not dismissed[key] then
+      local single = b.class == myClass and Highest(b.single)
+      local group = b.class == myClass and Highest(b.group)
+      local left
+      if single or group then
+        local have, total, first
+        if grouped and rb.checkGroup then
+          have, total, first = Coverage(b, single or group, key)
+        elseif Serves(b, myClass) then
+          local on = BuffOn("player", b)
+          left = Expiring(on, key)
+          if left then on = false end
+          if on ~= nil then
+            have, total = on and 1 or 0, 1
+            first = not on and "player" or nil
+          end
+        end
+        if total and total > 0 and have < total then
+          local missing = total - have
+          local spell, unit
+          if b.self then
+            spell, unit = single, "player"
+          elseif group and grouped and first and (missing >= GROUP_CAST_MIN or not single)
+              and SpellUsable(group) then
+            spell, unit = group, first -- buffs that member's whole party
+          else
+            spell, unit = single, first or "player"
+          end
+          if spell then
+            out[#out + 1] = {
+              key = key, type = "spell", spell = spell, unit = unit,
+              icon = SpellIcon(b.single[1]), label = b.label, tipSpell = spell,
+              count = total > 1 and (rb.countStyle == "missing" and missing or (have .. "/" .. total))
+                or (left and FmtLeft(left)) or nil,
+              note = total > 1 and string.format("%d of %d in range are missing it or have it running out.",
+                missing, total) or (left and "It is running out.") or nil,
+            }
+          end
+        end
+      elseif others and others[b.class] and not b.talent and Serves(b, myClass)
+          and (function()
+            local on = BuffOn("player", b)
+            left = Expiring(on, key)
+            return on == false or left ~= nil
+          end)() then
+        out[#out + 1] = {
+          key = key, icon = SpellIcon(b.single[1]), label = b.label, tipSpell = b.single[1],
+          count = left and FmtLeft(left) or nil,
+          note = left and "It is running out. A groupmate can renew it." or "A groupmate can give you this.",
+          info = true,
+          ask = SpellName(b.single[1]) or b.label,
+        }
+      end
+    end
+  end
+end
+
+---------------------------------------------------------------------------
+-- Editable categories
+--   Built-in lists live in Data.lua; what the user changes is saved as
+--   overrides, DB.cats[key] = { add = { { item =, buff = }, ... },
+--   remove = { ["i<itemID>"] = true, ["b<spellID>"] = true } }, so fixes to
+--   the built-in lists still reach everyone. Kinds:
+--     items   items to use, each with the buff it gives (elixirs, flasks)
+--     weapon  items to put on the weapon (no buff: the enchant is read)
+--     buffs   buffs that count (Well Fed's food buffs)
+---------------------------------------------------------------------------
+
+---------------------------------------------------------------------------
+-- Well Fed foods in the bags: any item whose use spell carries one of the
+-- names in D.FOOD_SPELLS. An item whose data has not loaded yet is asked for
+-- and counted once it arrives.
+---------------------------------------------------------------------------
+
+local foodNames
+local isFood, foodScan, foodPending = {}, nil, false
+
+local function FoodNames()
+  if foodNames then return foodNames end
+  local names = {}
+  for _, id in ipairs(D.FOOD_SPELLS) do
+    local n = SpellName(id)
+    if not n then
+      if C_Spell and C_Spell.RequestLoadSpellData then C_Spell.RequestLoadSpellData(id) end
+      return nil
+    end
+    names[n] = true
+  end
+  foodNames = names
+  return names
+end
+
+local function IsWellFedFood(id)
+  local v = isFood[id]
+  if v ~= nil then return v end
+  local names = FoodNames()
+  if not names then return nil end
+  local instant = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+  local classID = instant and select(6, instant(id))
+  if classID and classID ~= 0 then -- not a consumable
+    isFood[id] = false
+    return false
+  end
+  if C_Item and C_Item.IsItemDataCachedByID and not C_Item.IsItemDataCachedByID(id) then
+    if C_Item.RequestLoadItemDataByID then C_Item.RequestLoadItemDataByID(id) end
+    foodPending = true
+    return nil
+  end
+  local f = (C_Item and C_Item.GetItemSpell) or GetItemSpell
+  local spell = f and f(id)
+  v = spell ~= nil and names[spell] == true
+  isFood[id] = v
+  return v
+end
+
+-- The Well Fed foods in the bags, each once (cached until the bags change).
+local function BagFoods()
+  if foodScan then return foodScan end
+  local list = {}
+  if not FoodNames() then return list end
+  local C = C_Container
+  local numSlots = (C and C.GetContainerNumSlots) or GetContainerNumSlots
+  local itemID = (C and C.GetContainerItemID) or GetContainerItemID
+  if not numSlots or not itemID then return list end
+  local seen = {}
+  local lastBag = type(NUM_BAG_SLOTS) == "number" and NUM_BAG_SLOTS or 4
+  for bag = 0, lastBag do
+    for slot = 1, numSlots(bag) or 0 do
+      local id = itemID(bag, slot)
+      if id and not seen[id] and IsWellFedFood(id) then
+        seen[id] = true
+        list[#list + 1] = id
+      end
+    end
+  end
+  foodScan = list
+  return list
+end
+
+local CAT_LIST, CATS = {}, {}
+local function AddCat(key, label, kind, builtin, group)
+  local c = { key = key, label = label, kind = kind, builtin = builtin, group = group }
+  CAT_LIST[#CAT_LIST + 1] = c
+  CATS[key] = c
+end
+do
+  local function pairsOf(list)
+    local t = {}
+    for _, e in ipairs(list) do t[#t + 1] = { item = e[1], buff = e[2] } end
+    return t
+  end
+  AddCat("flask", "Flasks", "items", pairsOf(D.FLASKS), "Consumables")
+  AddCat("drink", "Drinks (Rumsey Rum, Gordok Grog...)", "items", pairsOf(D.DRINKS), "Consumables")
+  AddCat("chili", "Dragonbreath Chili", "items", pairsOf(D.CHILI), "Consumables")
+  AddCat("foods", "Well Fed: foods to eat", "eat", {}, "Consumables")
+  -- Its entries beyond your additions: the Well Fed foods found in the bags.
+  CATS.foods.extra = function()
+    local t = {}
+    for _, id in ipairs(BagFoods()) do t[#t + 1] = { item = id } end
+    return t
+  end
+  local food = {}
+  for _, id in ipairs(D.FOOD_BUFFS) do food[#food + 1] = { buff = id } end
+  AddCat("food", "Well Fed: buffs that count", "buffs", food, "Consumables")
+  for _, s in ipairs(D.STATS) do
+    AddCat("stat:" .. s.key, s.label .. " elixirs and scrolls", "items", pairsOf(s.items), "Elixirs and scrolls")
+  end
+  for _, g in ipairs(D.WEAPON_ITEMS) do
+    local items = {}
+    for _, id in ipairs(g.items) do items[#items + 1] = { item = id } end
+    AddCat("weapon:" .. g.key, g.label, "weapon", items, "Weapon stones and oils")
+  end
+end
+ns.CAT_LIST, ns.CATS = CAT_LIST, CATS
+
+local function EntryId(e) return e.item and ("i" .. e.item) or ("b" .. tostring(e.buff)) end
+ns.EntryId = EntryId
+
+local function Edits(key)
+  local ed = DB.cats[key]
+  if not ed then
+    ed = { add = {}, remove = {} }
+    DB.cats[key] = ed
+  end
+  ed.add = ed.add or {}
+  ed.remove = ed.remove or {}
+  return ed
+end
+
+-- The buff an item gives (its use spell), once the game has the item loaded.
+local function ItemBuff(item)
+  local f = (C_Item and C_Item.GetItemSpell) or GetItemSpell
+  if not f then return nil end
+  local _, spellID = f(item)
+  return spellID
+end
+ns.ItemBuff = ItemBuff
+
+-- The category as it is used: the user's additions first (tried first),
+-- then the built-in entries not removed. Each entry gets .added or .builtin.
+function ns.CatEntries(key)
+  local c, ed, out = CATS[key], DB.cats[key], {}
+  if not c then return out end
+  local removed = ed and ed.remove or {}
+  if ed and ed.add then
+    for _, e in ipairs(ed.add) do
+      out[#out + 1] = { item = e.item, buff = e.buff or (e.item and ItemBuff(e.item)), added = true }
+    end
+  end
+  for _, e in ipairs(c.builtin) do
+    if not removed[EntryId(e)] then out[#out + 1] = { item = e.item, buff = e.buff, builtin = true } end
+  end
+  if c.extra then
+    local listed = {}
+    for _, e in ipairs(out) do listed[EntryId(e)] = true end
+    for _, e in ipairs(c.extra()) do
+      local id = EntryId(e)
+      if not removed[id] and not listed[id] then out[#out + 1] = { item = e.item, found = true } end
+    end
+  end
+  return out
+end
+
+-- Every buff that counts for a category. A removed item's buff still counts
+-- (you only stop being offered the item); a removed food buff does not.
+local function CatBuffs(key)
+  local c, list = CATS[key], {}
+  if not c then return list end
+  local seen = {}
+  local function add(id)
+    if id and not seen[id] then seen[id] = true; list[#list + 1] = id end
+  end
+  for _, e in ipairs(ns.CatEntries(key)) do add(e.buff) end
+  if c.kind == "items" then
+    for _, e in ipairs(c.builtin) do add(e.buff) end
+  end
+  return list
+end
+
+local function CatItems(key)
+  local list = {}
+  for _, e in ipairs(ns.CatEntries(key)) do
+    if e.item then list[#list + 1] = e.item end
+  end
+  return list
+end
+
+function ns.CatAdd(key, item, buff)
+  local c = CATS[key]
+  if not c then return end
+  local e = { item = item, buff = buff }
+  local id = EntryId(e)
+  local ed = Edits(key)
+  local wasRemoved = ed.remove[id] ~= nil
+  ed.remove[id] = nil
+  for _, b in ipairs(c.builtin) do
+    if EntryId(b) == id then return true end -- built-in again: un-removing was enough
+  end
+  if c.extra and wasRemoved then
+    for _, b in ipairs(c.extra()) do
+      if EntryId(b) == id then return true end -- found in the bags again
+    end
+  end
+  for _, a in ipairs(ed.add) do
+    if EntryId(a) == id then return true end
+  end
+  table.insert(ed.add, 1, e)
+  return true
+end
+
+function ns.CatRemove(key, entry)
+  local id = EntryId(entry)
+  local ed = Edits(key)
+  for i, a in ipairs(ed.add) do
+    if EntryId(a) == id then table.remove(ed.add, i) return end
+  end
+  ed.remove[id] = true
+end
+
+function ns.CatRestore(key) DB.cats[key] = nil end
+
+function ns.CatChanged(key)
+  local ed = DB.cats[key]
+  return ed ~= nil and (#(ed.add or {}) > 0 or next(ed.remove or {}) ~= nil)
+end
+
+local function StatCovered(s)
+  local unknown = false
+  for _, id in ipairs(CatBuffs("stat:" .. s.key)) do
+    local a = PlayerAura(id)
+    if a then return a end
+    if a == nil then unknown = true end
+  end
+  if s.family then
+    local b = BuffByKey(s.family)
+    local on = b and BuffOn("player", b)
+    if on then return true end
+    if on == nil then unknown = true end
+  end
+  if unknown then return nil end
+  return false
+end
+
+-- A hand's stone or oil (slot 16 main hand, 17 off hand). Returns nil when
+-- that hand holds no weapon, else whether it has one, and the seconds left
+-- when the game says.
+local function HandEnchant(slot)
+  local id = GetInventoryItemID("player", slot)
+  if not id then return nil end
+  local info = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+  if slot == 17 and info and select(6, info(id)) ~= 2 then return nil end -- shield, held item
+  if GetWeaponEnchantInfo then
+    local hasMH, msMH, _, _, hasOH, msOH = GetWeaponEnchantInfo()
+    local has, ms = hasMH, msMH
+    if slot == 17 then has, ms = hasOH, msOH end
+    if secret(has) then return nil end
+    local left = has and type(ms) == "number" and not secret(ms) and ms > 0 and ms / 1000 or nil
+    return has and true or false, left
+  end
+  if slot == 16 and C_PaperDollInfo and C_PaperDollInfo.GetTemporaryEnchantmentInfo then
+    local ok, data = pcall(C_PaperDollInfo.GetTemporaryEnchantmentInfo, INVSLOT_MAINHAND or 16)
+    if ok and not secret(data) then return data ~= nil end
+  end
+end
+
+-- Whether a hand needs a stone or oil: none on it, or it runs out within the
+-- warning time of key's row. Second value: seconds left.
+local function HandNeeds(slot, key)
+  local has, secs = HandEnchant(slot)
+  if has == nil then return false end
+  if not has then return true end
+  local left = secs and Expiring({ expirationTime = GetTime() + secs }, key)
+  return left ~= nil, left
+end
+
+local function WeaponFits(group, slot)
+  if not group.kind then return true end
+  local id = GetInventoryItemID("player", slot)
+  local info = (C_Item and C_Item.GetItemInfoInstant) or GetItemInfoInstant
+  if not id or not info then return true end
+  local _, _, _, _, _, classID, subID = info(id)
+  if classID ~= 2 then return false end
+  if group.kind == "sharp" then return D.SHARP[subID] == true end
+  return D.BLUNT[subID] == true
+end
+
+-- The stone or oil for a hand: the picked group ("auto": the first that fits).
+local function PickWeaponItem(slot, choice)
+  for _, g in ipairs(D.WEAPON_ITEMS) do
+    if (choice == "auto" or choice == g.key) and WeaponFits(g, slot) then
+      local item = BestItem(CatItems("weapon:" .. g.key))
+      if item then return item, g end
+    end
+  end
+end
+
+-- Dragonbreath Chili: its buff by ID, else by the name of the item's use spell.
+local function ChiliAura()
+  local a = AnyPlayerAura(CatBuffs("chili"))
+  if a ~= false then return a end
+  local f = (C_Item and C_Item.GetItemSpell) or GetItemSpell
+  for _, id in ipairs(CatItems("chili")) do
+    local name = f and f(id)
+    local byName = name and AuraByName("player", name)
+    if byName then return byName end
+  end
+  return false
+end
+
+local function WellFedAura()
+  local a = AuraByName("player", SpellName(D.WELL_FED))
+  if a == false then a = AnyPlayerAura(CatBuffs("food")) end
+  return a
+end
+
+-- fn's answer when on, else nil (never false: false means "missing").
+local function When(on, fn)
+  if on then return fn() end
+  return nil
+end
+
+local function CollectCons(out)
+  local c = DB.cons
+  if not c.enabled or not WhereOK(c.where) then return end
+
+  if c.wellFed and not dismissed["cons:food"] and AnyPlayerAura(D.EATING) == false then
+    local aura = WellFedAura()
+    local left = Expiring(aura, "cons:food")
+    local show = aura == false or left ~= nil
+    if show then
+      -- The food a click eats: your own additions first, else the found food
+      -- with the highest level you can eat.
+      local item, best
+      for _, e in ipairs(ns.CatEntries("foods")) do
+        if e.item and ItemCount(e.item) > 0 and ItemUsable(e.item) then
+          if e.added then item = e.item break end
+          local info = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+          local minLevel = info and select(5, info(e.item)) or 0
+          if not best or minLevel > best then item, best = e.item, minLevel end
+        end
+      end
+      local note = left and "Well Fed is running out." or "You are not Well Fed."
+      if item then
+        out[#out + 1] = {
+          key = "cons:food", type = "macro", macro = "/use [nocombat] item:" .. item, item = item,
+          icon = ItemIcon(item), label = "Food", tipItem = item,
+          count = left and FmtLeft(left) or ItemCount(item), note = note,
+        }
+      elseif not c.foodHideNone then
+        out[#out + 1] = {
+          key = "cons:food", icon = SpellIcon(D.WELL_FED), label = "Food", tipSpell = D.WELL_FED,
+          count = left and FmtLeft(left) or nil, info = true,
+          note = note .. " You carry no Well Fed food.",
+        }
+      end
+    end
+  end
+
+  if c.elixirs then
+    local used = {} -- an item listed under two ticked stats shows once
+    for _, s in ipairs(D.STATS) do
+      local key = "stat:" .. s.key
+      local cov = When(CDB.stats[s.key] and not dismissed[key], function() return StatCovered(s) end)
+      local left = Expiring(cov, key)
+      if cov == false or left then
+        local item = BestItem(CatItems(key))
+        if item and not used[item] then
+          used[item] = true
+          out[#out + 1] = {
+            key = key, type = "macro", macro = "/use [@player] item:" .. item, item = item,
+            icon = ItemIcon(item) or SpellIcon(s.icon), label = s.short or s.label, tipItem = item,
+            count = left and FmtLeft(left) or ItemCount(item),
+            note = left and (s.label .. " is running out.") or nil,
+          }
+        end
+      end
+    end
+  end
+
+  local flaskAura = When(c.flask and not dismissed["cons:flask"],
+    function() return AnyPlayerAura(CatBuffs("flask")) end)
+  local flaskLeft = Expiring(flaskAura, "cons:flask")
+  if flaskAura == false or flaskLeft then
+    local item
+    local flasks = CatItems("flask")
+    for _, id in ipairs(flasks) do
+      if id == CDB.flask and ItemCount(id) > 0 and ItemUsable(id) then item = id end
+    end
+    item = item or BestItem(flasks)
+    if item then
+      out[#out + 1] = {
+        key = "cons:flask", type = "item", item = item, icon = ItemIcon(item), label = "Flask",
+        tipItem = item, count = flaskLeft and FmtLeft(flaskLeft) or ItemCount(item),
+        note = flaskLeft and "Your flask is running out." or nil,
+      }
+    end
+  end
+
+  -- A picked drink is checked on its own buff (Grog and Kreeg's give
+  -- different stats); "any" is happy with any drink buff.
+  local pickedDrink
+  for _, e in ipairs(ns.CatEntries("drink")) do
+    if e.item == CDB.drink and e.buff then pickedDrink = e end
+  end
+  local drinkUp = When(c.drink and not dismissed["cons:drink"], function()
+    if pickedDrink then return PlayerAura(pickedDrink.buff) end
+    return AnyPlayerAura(CatBuffs("drink"))
+  end)
+  local drinkLeft = Expiring(drinkUp, "cons:drink")
+  if drinkUp == false or drinkLeft then
+    local item
+    local drinks = CatItems("drink")
+    if pickedDrink and ItemCount(pickedDrink.item) > 0 and ItemUsable(pickedDrink.item) then
+      item = pickedDrink.item
+    end
+    item = item or BestItem(drinks)
+    if item then
+      out[#out + 1] = {
+        key = "cons:drink", type = "item", item = item, icon = ItemIcon(item), label = "Drink",
+        tipItem = item, count = drinkLeft and FmtLeft(drinkLeft) or ItemCount(item),
+        note = drinkLeft and "Your drink buff is running out." or nil,
+      }
+    end
+  end
+
+  -- Weapons: an icon for each hand that has no stone or oil (or runs out).
+  local function Hand(slot, key, choice, label, name)
+    if dismissed[key] then return end
+    local need, left = HandNeeds(slot, key)
+    if not need then return end
+    local item = PickWeaponItem(slot, choice)
+    if not item then return end
+    out[#out + 1] = {
+      key = key, type = "macro", macro = "/use item:" .. item .. "\n/use " .. slot, item = item,
+      icon = ItemIcon(item), label = label, tipItem = item,
+      count = left and FmtLeft(left) or ItemCount(item),
+      note = name .. (left and " is running out." or " has no stone or oil.") .. " Click to put it on.",
+    }
+  end
+  if c.weapon then Hand(16, "cons:weapon", CDB.weapon, "MH", "Your main hand") end
+  if c.weaponOH then Hand(17, "cons:weaponoh", CDB.weaponOH, "OH", "Your off hand") end
+
+  local chili = When(c.chili and not dismissed["cons:chili"], ChiliAura)
+  local chiliLeft = Expiring(chili, "cons:chili")
+  if chili == false or chiliLeft then
+    local item = BestItem(CatItems("chili"))
+    if item then
+      out[#out + 1] = {
+        key = "cons:chili", type = "item", item = item, icon = ItemIcon(item), label = "Chili",
+        tipItem = item, count = chiliLeft and FmtLeft(chiliLeft) or ItemCount(item),
+        note = chiliLeft and "Dragonbreath Chili is running out."
+          or "Stacks with Well Fed. Use it last, close to the pull: it lasts only 10 minutes.",
+      }
+    end
+  end
+
+  local camp = When(c.camp and not dismissed["cons:camp"], function() return PlayerAura(D.CAMP_BENEFITS) end)
+  local campLeft = Expiring(camp, "cons:camp")
+  if camp == false or campLeft then
+    out[#out + 1] = {
+      key = "cons:camp", icon = SpellIcon(D.CAMP_BENEFITS), label = "Camp",
+      tipSpell = D.CAMP_BENEFITS, info = true, count = campLeft and FmtLeft(campLeft) or nil,
+    }
+  end
+
+  local censer = When(c.censer and not dismissed["cons:censer"] and InstanceKind() == "dungeon",
+    function() return PlayerAura(D.CENSER_BUFF) end)
+  local censerLeft = Expiring(censer, "cons:censer")
+  if censer == false or censerLeft then
+    local item = BestItem(D.CENSER_ITEMS)
+    if item then
+      out[#out + 1] = {
+        key = "cons:censer", type = "item", item = item, icon = ItemIcon(item),
+        label = "Censer", tipItem = item, count = censerLeft and FmtLeft(censerLeft) or nil,
+      }
+    end
+  end
+end
+
+---------------------------------------------------------------------------
+-- Rows
+--   DB.rows    the bars, each { pos, size, spacing, grow, labels }
+--   DB.assign  reminder key -> row number (unset: raid buffs row 1, the
+--              rest row 2). A row number past the last row means row 1.
+---------------------------------------------------------------------------
+
+local MAX_ROWS = 6
+ns.MAX_ROWS = MAX_ROWS
+-- warn: minutes before a buff runs out that its reminder shows again (0:
+-- only once it is gone). glowStyle/glowColor: see ns.GLOW_STYLES/COLORS.
+local ROW_DEFAULTS = { size = 40, spacing = 8, grow = "CENTER", labels = true, warn = 0,
+  glowStyle = "none", glowColor = "gold" }
+
+local function NewRow(i)
+  local r = { pos = { "CENTER", "CENTER", 0, 200 - (i - 1) * 84 } }
+  for k, v in pairs(ROW_DEFAULTS) do r[k] = v end
+  return r
+end
+
+-- The row a reminder goes into (key like "raid:fort", "cons:food", "stat:int").
+function ns.RowOf(key)
+  local r = DB.assign[key]
+  if not r then r = key:find("^raid:") and 1 or 2 end
+  if r > #DB.rows then r = 1 end
+  return r
+end
+
+function ns.SetRowOf(key, r) DB.assign[key] = r end
+
+-- Every reminder, in the default icon order: the name the settings show,
+-- the short label under its icon, a preview icon, and where it is switched
+-- on (on/set read and write the saved settings).
+local RAID_NAMES = {
+  fort = "Power Word: Fortitude", motw = "Mark of the Wild", ai = "Arcane Intellect",
+  spirit = "Divine Spirit", shadowprot = "Shadow Protection", bshout = "Battle Shout",
+}
+ns.RAID_NAMES = RAID_NAMES
+local REMINDERS = {}
+local function AddReminder(r) REMINDERS[#REMINDERS + 1] = r end
+for _, b in ipairs(D.RAID_BUFFS) do
+  local k = b.key
+  AddReminder({ key = "raid:" .. k, label = RAID_NAMES[k] or k, short = b.label, section = "raid",
+    talent = b.talent, class = b.class,
+    icon = function() return SpellIcon(b.single[1]) end,
+    on = function() return DB.raid.buffs[k] == true end,
+    set = function(v) DB.raid.buffs[k] = v end })
+end
+local function ConsReminder(key, field, label, short, icon)
+  AddReminder({ key = "cons:" .. key, label = label, short = short, section = "cons", icon = icon,
+    on = function() return DB.cons[field] == true end,
+    set = function(v) DB.cons[field] = v end })
+end
+ConsReminder("food", "wellFed", "Well Fed", "Food", function() return SpellIcon(D.WELL_FED) end)
+ConsReminder("flask", "flask", "Flask", "Flask", function() return ItemIcon(D.FLASKS[1][1]) end)
+ConsReminder("drink", "drink", "Drink (Rumsey Rum, Grog...)", "Drink",
+  function() return ItemIcon(D.DRINKS[2][1]) end)
+ConsReminder("chili", "chili", "Dragonbreath Chili", "Chili", function() return ItemIcon(D.CHILI[1][1]) end)
+ConsReminder("weapon", "weapon", "Main hand stone or oil", "MH",
+  function() return ItemIcon(D.WEAPON_ITEMS[1].items[1]) end)
+ConsReminder("weaponoh", "weaponOH", "Off hand stone or oil", "OH",
+  function() return ItemIcon(D.WEAPON_ITEMS[6].items[1]) end)
+ConsReminder("camp", "camp", "Camp Benefits", "Camp", function() return SpellIcon(D.CAMP_BENEFITS) end)
+ConsReminder("censer", "censer", "Arcane Censer (in dungeons)", "Censer",
+  function() return ItemIcon(D.CENSER_ITEMS[1]) end)
+for _, st in ipairs(D.STATS) do
+  local k = st.key
+  AddReminder({ key = "stat:" .. k, label = st.label, short = st.short or st.label, section = "stat",
+    icon = function() return ItemIcon(st.items[1][1]) or SpellIcon(st.icon) end,
+    on = function() return CDB.stats[k] == true end,
+    set = function(v) CDB.stats[k] = v or nil end })
+end
+local BY_KEY = {}
+for _, r in ipairs(REMINDERS) do BY_KEY[r.key] = r end
+ns.REMINDERS = REMINDERS
+function ns.LabelOf(key) return BY_KEY[key] and BY_KEY[key].label or key end
+
+-- Whether a reminder is switched on, its section included (elixirs also
+-- need "Elixirs and scrolls").
+function ns.IsOn(key)
+  local r = BY_KEY[key]
+  if not r or not r.on() then return false end
+  if r.section == "raid" then return DB.raid.enabled end
+  if r.section == "stat" then return DB.cons.enabled and DB.cons.elixirs end
+  return DB.cons.enabled
+end
+
+-- DB.order cleaned up: every reminder once. One it does not list yet goes
+-- right after the reminder before it in the built-in order (so a new off
+-- hand lands next to the main hand). Kept until the order changes.
+local rank, ordered = {}, nil
+function ns.OrderedKeys()
+  if ordered and DB.order == ordered then return ordered end
+  local list, seen = {}, {}
+  for _, key in ipairs(DB.order) do
+    if BY_KEY[key] and not seen[key] then
+      list[#list + 1] = key
+      seen[key] = true
+    end
+  end
+  for i, r in ipairs(REMINDERS) do
+    if not seen[r.key] then
+      local at = #list + 1
+      local prev = REMINDERS[i - 1] and REMINDERS[i - 1].key
+      if prev then
+        for n, key in ipairs(list) do
+          if key == prev then at = n + 1 break end
+        end
+      end
+      table.insert(list, at, r.key)
+      seen[r.key] = true
+    end
+  end
+  DB.order, ordered = list, list
+  wipe(rank)
+  for i, key in ipairs(list) do rank[key] = i end
+  return list
+end
+
+-- Moves a reminder one place earlier (dir -1) or later (dir 1) among the
+-- switched-on reminders of its own row.
+function ns.MoveKey(key, dir)
+  if not key then return end
+  local list = ns.OrderedKeys()
+  local row = ns.RowOf(key)
+  local i = rank[key]
+  if not i then return end
+  local j = i + dir
+  while list[j] and (ns.RowOf(list[j]) ~= row or not ns.IsOn(list[j])) do j = j + dir end
+  if not list[j] then return end
+  list[i], list[j] = list[j], list[i]
+  for n, k in ipairs(list) do rank[k] = n end
+end
+
+-- Preview: every switched-on reminder in its row, not clickable, with the
+-- drag boxes shown. Ends when combat starts or the settings window closes.
+local previewing = false
+function ns.IsPreviewing() return previewing end
+
+local function CollectPreview(out)
+  for _, r in ipairs(REMINDERS) do
+    if ns.IsOn(r.key) then
+      out[#out + 1] = {
+        key = r.key, icon = r.icon(), label = r.short, preview = true,
+        note = "Preview of the " .. r.label .. " reminder.",
+      }
+    end
+  end
+end
+
+local function ByOrder(a, b)
+  return (rank[a.key] or 0) < (rank[b.key] or 0)
+end
+
+local bars = {}   -- per row: { anchor, mover, buttons, shown, sig }
+
+local function OnEnter(self)
+  local e = self.entry
+  if not e then return end
+  GameTooltip:SetOwner(self, "ANCHOR_TOP")
+  if e.tipItem then GameTooltip:SetItemByID(e.tipItem)
+  elseif e.tipSpell then GameTooltip:SetSpellByID(e.tipSpell)
+  else GameTooltip:SetText(e.label or "") end
+  if e.note then GameTooltip:AddLine(e.note, 1, 0.82, 0, true) end
+  if e.preview then
+    GameTooltip:Show()
+    return
+  end
+  if e.ask then
+    GameTooltip:AddLine("Click to ask your group for your missing buffs.", 0.6, 0.9, 0.6)
+  elseif not e.info then
+    GameTooltip:AddLine("Click to " .. (e.type == "spell" and "cast" or "use") .. ".", 0.6, 0.9, 0.6)
+  end
+  GameTooltip:AddLine("Middle-click to hide until the next loading screen.", 0.6, 0.6, 0.6)
+  GameTooltip:Show()
+end
+
+local RequestRefresh
+local buttonCount = 0
+
+-- Asking the group: a click on a buff a groupmate can give sends one line
+-- to party or raid chat naming every such buff you are missing right now.
+local askNames = {}   -- filled by each refresh
+local lastAsk = 0
+local ASK_COOLDOWN = 15
+
+local function GroupChannel()
+  if LE_PARTY_CATEGORY_INSTANCE and IsInGroup(LE_PARTY_CATEGORY_INSTANCE)
+      and not IsInGroup(LE_PARTY_CATEGORY_HOME) then
+    return "INSTANCE_CHAT"
+  end
+  if IsInRaid() then return "RAID" end
+  if IsInGroup() then return "PARTY" end
+end
+
+local function AskForBuffs()
+  local channel = GroupChannel()
+  if not channel or #askNames == 0 then return end
+  local now = GetTime()
+  if now - lastAsk < ASK_COOLDOWN then
+    print(TAG .. "you just asked. Give your group a moment.")
+    return
+  end
+  lastAsk = now
+  local list = askNames[1]
+  if #askNames > 1 then
+    list = table.concat(askNames, ", ", 1, #askNames - 1) .. " and " .. askNames[#askNames]
+  end
+  local send = (C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage
+  send("Could I get " .. list .. ", please? Thanks!", channel)
+end
+
+local function MakeButton(bar)
+  buttonCount = buttonCount + 1
+  local b = CreateFrame("Button", "MayBuffButton" .. buttonCount, bar.anchor, "SecureActionButtonTemplate")
+  b:RegisterForClicks("LeftButtonDown", "LeftButtonUp", "MiddleButtonUp")
+  b:Hide()
+  local bg = b:CreateTexture(nil, "BACKGROUND")
+  bg:SetPoint("TOPLEFT", -1, 1)
+  bg:SetPoint("BOTTOMRIGHT", 1, -1)
+  bg:SetColorTexture(0, 0, 0, 0.9)
+  b.icon = b:CreateTexture(nil, "ARTWORK")
+  b.icon:SetAllPoints()
+  b.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+  b:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
+  b.count = b:CreateFontString(nil, "OVERLAY", "NumberFontNormal")
+  b.count:SetPoint("BOTTOMRIGHT", -2, 2)
+  b.label = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  b.label:SetPoint("TOP", b, "BOTTOM", 0, -2)
+  b.label:SetJustifyH("CENTER")
+  b.label:SetJustifyV("TOP")
+  b.label:SetWordWrap(true)
+  if b.label.SetMaxLines then b.label:SetMaxLines(2) end
+  b:SetScript("OnEnter", OnEnter)
+  b:SetScript("OnLeave", GameTooltip_Hide)
+  -- Left clicks arrive twice (down and up, both registered for the secure
+  -- action), so the ask fires on the release only.
+  b:HookScript("PostClick", function(self, button, down)
+    if not self.entry or self.entry.preview then return end
+    if button == "MiddleButton" then
+      dismissed[self.entry.key] = true
+      RequestRefresh()
+    elseif button == "LeftButton" and not down and self.entry.ask then
+      AskForBuffs()
+    end
+  end)
+  bar.buttons[#bar.buttons + 1] = b
+  return b
+end
+
+-- Only out of combat: sets the secure click action.
+local SetGlow
+-- Glow around the icons of a row, on a plain child frame of each button (so
+-- nothing secure is touched). Styles: marching ants (the game's spell-alert
+-- ants), a soft pulse, or a thin solid border; in one of a few colours.
+ns.GLOW_STYLES = {
+  { "none", "None" }, { "ants", "Marching ants" }, { "pulse", "Soft pulse" }, { "border", "Thin border" },
+}
+local GLOW_COLORS = {
+  { "gold", "Gold", 1, 0.82, 0 }, { "blue", "Blue", 0.27, 0.6, 1 }, { "green", "Green", 0.3, 1, 0.4 },
+  { "red", "Red", 1, 0.3, 0.3 }, { "purple", "Purple", 0.75, 0.45, 1 }, { "white", "White", 1, 1, 1 },
+}
+ns.GLOW_COLORS = GLOW_COLORS
+
+local ANTS_COLS, ANTS_FRAMES, ANTS_STEP = 5, 22, 0.02
+local function GlowUpdate(self, elapsed)
+  self.t = (self.t or 0) + elapsed
+  if self.style == "pulse" then
+    self.soft:SetAlpha(0.45 + 0.55 * (0.5 + 0.5 * math.sin(self.t * 4)))
+    return
+  end
+  if self.t < ANTS_STEP then return end
+  self.frame = ((self.frame or 0) + math.floor(self.t / ANTS_STEP)) % ANTS_FRAMES
+  self.t = self.t % ANTS_STEP
+  local cw, ch = 48 / 256, 48 / 256
+  local l, t = (self.frame % ANTS_COLS) * cw, math.floor(self.frame / ANTS_COLS) * ch
+  self.ants:SetTexCoord(l, l + cw, t, t + ch)
+end
+
+local function SizeGlow(b)
+  local g = b.mbGlow
+  if not g then return end
+  local w = b:GetWidth()
+  g.ants:SetSize(w * 1.3, w * 1.3)
+  g.soft:SetSize(w * 1.45, w * 1.45)
+end
+
+SetGlow = function(b, style, colorKey)
+  style = style or "none"
+  if style ~= "none" and not b.mbGlow then
+    local g = CreateFrame("Frame", nil, b)
+    g:SetAllPoints()
+    g:SetFrameLevel(b:GetFrameLevel() + 3)
+    g.soft = g:CreateTexture(nil, "OVERLAY")
+    g.soft:SetTexture("Interface\\SpellActivationOverlay\\IconAlert")
+    g.soft:SetTexCoord(0.0078125, 0.5078125, 0.27734375, 0.52734375)
+    g.soft:SetBlendMode("ADD")
+    g.soft:SetPoint("CENTER")
+    g.ants = g:CreateTexture(nil, "OVERLAY")
+    g.ants:SetTexture("Interface\\SpellActivationOverlay\\IconAlertAnts")
+    g.ants:SetBlendMode("ADD")
+    g.ants:SetPoint("CENTER")
+    -- Thin border: four 2px edges just outside the icon.
+    g.edges = {}
+    for i, pts in ipairs({
+      { "TOPLEFT", -2, 2, "TOPRIGHT", 2, 2 }, { "BOTTOMLEFT", -2, -2, "BOTTOMRIGHT", 2, -2 },
+      { "TOPLEFT", -2, 2, "BOTTOMLEFT", -2, -2 }, { "TOPRIGHT", 2, 2, "BOTTOMRIGHT", 2, -2 },
+    }) do
+      local e = g:CreateTexture(nil, "OVERLAY")
+      e:SetPoint(pts[1], pts[2], pts[3])
+      e:SetPoint(pts[4], pts[5], pts[6])
+      if i <= 2 then e:SetHeight(2) else e:SetWidth(2) end
+      g.edges[i] = e
+    end
+    g:SetScript("OnUpdate", GlowUpdate)
+    b.mbGlow = g
+    SizeGlow(b)
+  end
+  local g = b.mbGlow
+  if not g then return end
+  if style == "none" then g:Hide() return end
+  local cr, cg, cb = 1, 0.82, 0
+  for _, c in ipairs(GLOW_COLORS) do
+    if c[1] == colorKey then cr, cg, cb = c[3], c[4], c[5] end
+  end
+  g.style = style
+  g.ants:SetShown(style == "ants")
+  g.soft:SetShown(style == "pulse")
+  for _, e in ipairs(g.edges) do
+    e:SetShown(style == "border")
+    e:SetColorTexture(cr, cg, cb, 1)
+  end
+  for _, t in ipairs({ g.ants, g.soft }) do
+    t:SetDesaturated(true)
+    t:SetVertexColor(cr, cg, cb, 1)
+  end
+  g:SetScript("OnUpdate", style ~= "border" and GlowUpdate or nil)
+  g:Show()
+end
+
+local function Apply(b, e, row)
+  b.entry = e
+  b:SetAttribute("type1", e.type)
+  b:SetAttribute("spell1", e.type == "spell" and e.spell or nil)
+  b:SetAttribute("unit1", e.type == "spell" and e.unit or nil)
+  b:SetAttribute("item1", e.type == "item" and ("item:" .. e.item) or nil)
+  b:SetAttribute("macrotext1", e.type == "macro" and e.macro or nil)
+  b.icon:SetTexture(e.icon or 134400)
+  b.icon:SetDesaturated(e.info == true or e.ask ~= nil)
+  local text = e.count and tostring(e.count) or ""
+  -- Long counts (12/15) get the smaller font so they stay inside the icon.
+  b.count:SetFontObject(#text > 3 and "NumberFontNormalSmall" or "NumberFontNormal")
+  b.count:SetText(text)
+  b.label:SetText(row.labels and e.label or "")
+  SetGlow(b, row.glowStyle, row.glowColor)
+  b:Show()
+end
+
+local function Layout(bar, row)
+  local size, gap = row.size, row.spacing
+  local n = bar.shown
+  local width = n * size + math.max(n - 1, 0) * gap
+  bar.anchor:SetSize(size, size)
+  for i = 1, n do
+    local b = bar.buttons[i]
+    b:SetSize(size, size)
+    -- A label gets the icon's width plus the gap, centred, on up to two lines,
+    -- so it never runs into its neighbour.
+    b.label:SetWidth(size + gap)
+    SizeGlow(b)
+    b:ClearAllPoints()
+    local step = (i - 1) * (size + gap)
+    if row.grow == "RIGHT" then
+      b:SetPoint("LEFT", bar.anchor, "LEFT", step, 0)
+    elseif row.grow == "LEFT" then
+      b:SetPoint("RIGHT", bar.anchor, "RIGHT", -step, 0)
+    else
+      b:SetPoint("CENTER", bar.anchor, "CENTER", -width / 2 + size / 2 + step, 0)
+    end
+  end
+  local side = row.grow == "RIGHT" and "LEFT" or row.grow == "LEFT" and "RIGHT" or "CENTER"
+  -- The drag handle is a strip just above the icons (their labels hang
+  -- below), so it never covers them.
+  bar.mover:ClearAllPoints()
+  bar.mover:SetPoint("BOTTOM" .. (side == "CENTER" and "" or side), bar.anchor,
+    "TOP" .. (side == "CENTER" and "" or side), 0, 2)
+  bar.mover:SetSize(math.max(width, 140), 16)
+end
+
+-- What a bar showed last time: a refresh that finds the same leaves its
+-- buttons alone.
+local function Signature(list, row)
+  local parts = { row.size, row.spacing, row.grow, tostring(row.labels), tostring(row.glowStyle),
+    tostring(row.glowColor), tostring(row.warn), tostring(previewing) }
+  for _, e in ipairs(list) do
+    parts[#parts + 1] = table.concat({ e.key, tostring(e.type), tostring(e.spell), tostring(e.unit),
+      tostring(e.item), tostring(e.count), tostring(e.icon) }, ",")
+  end
+  return table.concat(parts, ";")
+end
+
+local function PlaceAnchor(bar, row)
+  local p = row.pos
+  bar.anchor:ClearAllPoints()
+  bar.anchor:SetPoint(p[1], UIParent, p[2], p[3], p[4])
+end
+
+-- Ends a drag and saves the spot, relative to the screen centre so it
+-- survives resolution changes. Also called as combat starts mid-drag.
+local function StopMoving()
+  for i, bar in ipairs(bars) do
+    if bar.moving then
+      bar.moving = false
+      bar.anchor:StopMovingOrSizing()
+      local row = DB.rows[i]
+      if row then
+        local cx, cy = bar.anchor:GetCenter()
+        local ux, uy = UIParent:GetCenter()
+        row.pos = { "CENTER", "CENTER", math.floor(cx - ux + 0.5), math.floor(cy - uy + 0.5) }
+        PlaceAnchor(bar, row)
+      end
+    end
+  end
+end
+
+local function MakeBar(i)
+  local bar = { buttons = {}, shown = 0 }
+  local anchor = CreateFrame("Frame", "MayBuffRow" .. i, UIParent)
+  anchor:SetClampedToScreen(true)
+  anchor:SetFrameStrata("MEDIUM")
+  -- Hidden in combat by the game's secure state driver, so the clickable
+  -- icons inside never have to be touched there.
+  RegisterStateDriver(anchor, "visibility", "[combat] hide; show")
+  bar.anchor = anchor
+
+  local mover = CreateFrame("Frame", nil, anchor)
+  mover:SetFrameLevel(anchor:GetFrameLevel() + 20)
+  local t = mover:CreateTexture(nil, "OVERLAY")
+  t:SetAllPoints()
+  t:SetColorTexture(0.2, 0.6, 1, 0.6)
+  local txt = mover:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+  txt:SetPoint("CENTER")
+  txt:SetText("Row " .. i .. ": drag here")
+  mover:Hide()
+  -- The box takes the drag and moves the anchor (and with it the icons).
+  mover:EnableMouse(true)
+  mover:RegisterForDrag("LeftButton")
+  mover:SetScript("OnDragStart", function()
+    if (not DB.locked or previewing) and not InCombatLockdown() then
+      anchor:SetMovable(true)
+      anchor:StartMoving()
+      bar.moving = true
+    end
+  end)
+  mover:SetScript("OnDragStop", StopMoving)
+  bar.mover = mover
+  bars[i] = bar
+  return bar
+end
+
+-- Out of combat: one bar per row, placed and locked as saved; bars of rows
+-- that were removed stay empty and hidden.
+local function SyncBars()
+  for i, row in ipairs(DB.rows) do
+    local bar = bars[i] or MakeBar(i)
+    bar.sig = nil
+    PlaceAnchor(bar, row)
+    bar.mover:SetShown(not DB.locked or previewing)
+    bar.anchor:Show()
+    RegisterStateDriver(bar.anchor, "visibility", "[combat] hide; show")
+  end
+  for i = #DB.rows + 1, #bars do
+    local bar = bars[i]
+    for _, b in ipairs(bar.buttons) do b.entry = nil; b:Hide() end
+    bar.shown, bar.sig = 0, nil
+    bar.mover:Hide()
+    UnregisterStateDriver(bar.anchor, "visibility")
+    bar.anchor:Hide()
+  end
+end
+
+---------------------------------------------------------------------------
+-- In combat
+--   The clickable rows hide in combat (the game locks secure buttons), and
+--   buff data is mostly hidden from addons there. So every out-of-combat
+--   refresh notes when each buff you have now ends; in combat, once one of
+--   those times passes, a look-only icon shows in that reminder's row. A
+--   click on it hides it for the rest of the fight. A buff lost early (a
+--   dispel, death) is only noticed once combat ends.
+---------------------------------------------------------------------------
+
+local combatEnds = {}   -- reminder key -> GetTime() its buff ends
+local combatHidden = {} -- keys clicked away this fight
+local combatBars = {}   -- per row: { anchor, icons = {} }
+local combatTicker, combatSig
+
+local function NoteEnd(key, aura)
+  if type(aura) ~= "table" then return end
+  local exp = aura.expirationTime
+  if exp and not secret(exp) and exp > 0 then combatEnds[key] = exp end
+end
+
+local function NoteCombatEnds()
+  wipe(combatEnds)
+  if not DB.combatWarn or not DB.enabled then return end
+  local rb = DB.raid
+  if rb.enabled and WhereOK(rb.where) then
+    for _, b in ipairs(D.RAID_BUFFS) do
+      local key = "raid:" .. b.key
+      if rb.buffs[b.key] and not dismissed[key] then NoteEnd(key, BuffOn("player", b)) end
+    end
+  end
+  local c = DB.cons
+  if not c.enabled or not WhereOK(c.where) then return end
+  local function on(key, flag) return flag and not dismissed[key] end
+  if on("cons:food", c.wellFed) then NoteEnd("cons:food", WellFedAura()) end
+  if on("cons:flask", c.flask) then NoteEnd("cons:flask", AnyPlayerAura(CatBuffs("flask"))) end
+  if on("cons:drink", c.drink) then NoteEnd("cons:drink", AnyPlayerAura(CatBuffs("drink"))) end
+  if on("cons:chili", c.chili) then NoteEnd("cons:chili", ChiliAura()) end
+  if on("cons:camp", c.camp) then NoteEnd("cons:camp", PlayerAura(D.CAMP_BENEFITS)) end
+  if on("cons:censer", c.censer) then NoteEnd("cons:censer", PlayerAura(D.CENSER_BUFF)) end
+  if c.elixirs then
+    for _, st in ipairs(D.STATS) do
+      local key = "stat:" .. st.key
+      if on(key, CDB.stats[st.key]) then NoteEnd(key, StatCovered(st)) end
+    end
+  end
+  for _, h in ipairs({ { 16, "cons:weapon", c.weapon }, { 17, "cons:weaponoh", c.weaponOH } }) do
+    if on(h[2], h[3]) then
+      local has, secs = HandEnchant(h[1])
+      if has and secs then combatEnds[h[2]] = GetTime() + secs end
+    end
+  end
+end
+
+local function CombatIcon(cb)
+  local f = CreateFrame("Frame", nil, cb.anchor)
+  f:EnableMouse(true)
+  local bg = f:CreateTexture(nil, "BACKGROUND")
+  bg:SetPoint("TOPLEFT", -1, 1)
+  bg:SetPoint("BOTTOMRIGHT", 1, -1)
+  bg:SetColorTexture(0, 0, 0, 0.9)
+  f.icon = f:CreateTexture(nil, "ARTWORK")
+  f.icon:SetAllPoints()
+  f.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+  f.label = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+  f.label:SetPoint("TOP", f, "BOTTOM", 0, -2)
+  f.label:SetJustifyH("CENTER")
+  f:SetScript("OnMouseUp", function(self)
+    if self.key then combatHidden[self.key] = true end
+    combatSig = nil
+    self:Hide()
+  end)
+  f:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_TOP")
+    GameTooltip:SetText(ns.LabelOf(self.key))
+    GameTooltip:AddLine("Ran out during this fight. Use it from your bags or action bars; MayBuff can't "
+      .. "see buffs in combat. Click to hide this until the fight ends.", 1, 1, 1, true)
+    GameTooltip:Show()
+  end)
+  f:SetScript("OnLeave", GameTooltip_Hide)
+  cb.icons[#cb.icons + 1] = f
+  return f
+end
+
+local function CombatCheck()
+  if not combatTicker then return end -- only between combat start and end
+  local now = GetTime()
+  local lists = {}
+  for i = 1, #DB.rows do lists[i] = {} end
+  for _, key in ipairs(ns.OrderedKeys()) do
+    local ends = combatEnds[key]
+    if ends and ends <= now and not combatHidden[key] then
+      local list = lists[ns.RowOf(key)]
+      list[#list + 1] = key
+    end
+  end
+  local parts = {}
+  for i, l in ipairs(lists) do parts[i] = table.concat(l, ",") end
+  local sig = table.concat(parts, ";")
+  if sig == combatSig then return end
+  combatSig = sig
+  for i, row in ipairs(DB.rows) do
+    local cb = combatBars[i]
+    if not cb then
+      cb = { anchor = CreateFrame("Frame", nil, UIParent), icons = {} }
+      cb.anchor:SetFrameStrata("MEDIUM")
+      combatBars[i] = cb
+    end
+    local p = row.pos
+    cb.anchor:ClearAllPoints()
+    cb.anchor:SetPoint(p[1], UIParent, p[2], p[3], p[4])
+    cb.anchor:SetSize(row.size, row.size)
+    cb.anchor:Show()
+    local list = lists[i]
+    local size, gap = row.size, row.spacing
+    local width = #list * size + math.max(#list - 1, 0) * gap
+    for n, key in ipairs(list) do
+      local f = cb.icons[n] or CombatIcon(cb)
+      local r = BY_KEY[key]
+      f.key = key
+      f:SetSize(size, size)
+      f.icon:SetTexture(r and r.icon() or 134400)
+      f.label:SetWidth(size + gap)
+      f.label:SetText(row.labels and (r and r.short or key) or "")
+      SetGlow(f, "border", "red")
+      SizeGlow(f)
+      f:ClearAllPoints()
+      local step = (n - 1) * (size + gap)
+      if row.grow == "RIGHT" then
+        f:SetPoint("LEFT", cb.anchor, "LEFT", step, 0)
+      elseif row.grow == "LEFT" then
+        f:SetPoint("RIGHT", cb.anchor, "RIGHT", -step, 0)
+      else
+        f:SetPoint("CENTER", cb.anchor, "CENTER", -width / 2 + size / 2 + step, 0)
+      end
+      f:Show()
+    end
+    for n = #list + 1, #cb.icons do cb.icons[n]:Hide() end
+  end
+  for i = #DB.rows + 1, #combatBars do combatBars[i].anchor:Hide() end
+end
+
+local function CombatStart()
+  wipe(combatHidden)
+  combatSig = nil
+  if not DB.combatWarn or not next(combatEnds) then return end
+  if combatTicker then combatTicker:Cancel() end
+  combatTicker = C_Timer.NewTicker(0.5, CombatCheck)
+  CombatCheck()
+end
+
+local function CombatEnd()
+  if combatTicker then combatTicker:Cancel() combatTicker = nil end
+  combatSig = nil
+  for _, cb in ipairs(combatBars) do
+    for _, f in ipairs(cb.icons) do f:Hide() end
+    cb.anchor:Hide()
+  end
+end
+ns.CombatCheck = CombatCheck -- for tests
+
+local function Refresh()
+  if not DB or not bars[1] or InCombatLockdown() then return end -- combat end refreshes
+  NoteCombatEnds()
+  local lists = {}
+  for i = 1, #DB.rows do lists[i] = {} end
+  wipe(askNames)
+  if previewing or (DB.enabled and not UnitIsDeadOrGhost("player") and not UnitOnTaxi("player")) then
+    local out = {}
+    if previewing then
+      CollectPreview(out)
+    else
+      CollectRaid(out)
+      CollectCons(out)
+    end
+    for _, e in ipairs(out) do
+      if e.ask then askNames[#askNames + 1] = e.ask end
+      local list = lists[ns.RowOf(e.key)]
+      list[#list + 1] = e
+    end
+    ns.OrderedKeys()
+    for _, list in ipairs(lists) do table.sort(list, ByOrder) end
+  end
+  for i, row in ipairs(DB.rows) do
+    local bar, list = bars[i], lists[i]
+    local sig = Signature(list, row)
+    if sig ~= bar.sig then
+      bar.sig = sig
+      for n, e in ipairs(list) do Apply(bar.buttons[n] or MakeButton(bar), e, row) end
+      for n = #list + 1, #bar.buttons do
+        bar.buttons[n].entry = nil
+        bar.buttons[n]:Hide()
+      end
+      bar.shown = #list
+      Layout(bar, row)
+    end
+  end
+end
+ns.Refresh = Refresh
+
+local pending = false
+RequestRefresh = function()
+  if pending then return end
+  pending = true
+  C_Timer.After(0.2, function()
+    pending = false
+    Refresh()
+  end)
+end
+ns.RequestRefresh = RequestRefresh
+
+---------------------------------------------------------------------------
+-- Changing rows, position, lock
+---------------------------------------------------------------------------
+
+local function NotInCombat()
+  if InCombatLockdown() then
+    print(TAG .. "can't change the icon rows in combat.")
+    return false
+  end
+  return true
+end
+
+function ns.SetPreview(on)
+  if on and not NotInCombat() then return end
+  previewing = on and true or false
+  if InCombatLockdown() then return end -- combat end refreshes
+  SyncBars()
+  Refresh()
+end
+
+function ns.SetLocked(locked)
+  if not NotInCombat() then return end
+  DB.locked = locked
+  SyncBars()
+  Refresh()
+  if not locked then print(TAG .. "drag the boxes to move the rows, then lock them in /maybuff.") end
+end
+
+function ns.AddRow()
+  if #DB.rows >= MAX_ROWS or not NotInCombat() then return end
+  DB.rows[#DB.rows + 1] = NewRow(#DB.rows + 1)
+  SyncBars()
+  Refresh()
+  return #DB.rows
+end
+
+-- Removes a row (default: the last). Its reminders go back to their default
+-- row (raid buffs row 1, the rest row 2, or row 1 when only one row is
+-- left); the rows after it move up one place.
+function ns.RemoveRow(index)
+  local n = #DB.rows
+  index = index or n
+  if n <= 1 or index < 1 or index > n or not NotInCombat() then return end
+  table.remove(DB.rows, index)
+  for key, r in pairs(DB.assign) do
+    if r == index then DB.assign[key] = nil
+    elseif r > index then DB.assign[key] = r - 1 end
+  end
+  SyncBars()
+  Refresh()
+  return #DB.rows
+end
+
+function ns.ResetPosition()
+  if not NotInCombat() then return end
+  for i, row in ipairs(DB.rows) do row.pos = NewRow(i).pos end
+  SyncBars()
+end
+
+---------------------------------------------------------------------------
+-- Settings
+---------------------------------------------------------------------------
+
+local function Merge(dst, src)
+  for k, v in pairs(src) do
+    if type(v) == "table" then
+      if type(dst[k]) ~= "table" then dst[k] = {} end
+      Merge(dst[k], v)
+    elseif dst[k] == nil then
+      dst[k] = v
+    end
+  end
+  return dst
+end
+
+-- Rows are not in DEFAULTS (a merge would bring back removed rows): two to
+-- start with, the first one built from the single row of version 0.1.0.
+local function SetupRows()
+  if type(DB.rows) ~= "table" or #DB.rows == 0 then
+    DB.rows = { NewRow(1), NewRow(2) }
+    local r1 = DB.rows[1]
+    if DB.pos then r1.pos = DB.pos end
+    for k in pairs(ROW_DEFAULTS) do
+      if DB[k] ~= nil then r1[k] = DB[k] end
+    end
+  end
+  DB.pos, DB.size, DB.spacing, DB.grow, DB.labels = nil, nil, nil, nil, nil
+  for i, row in ipairs(DB.rows) do
+    if row.glow ~= nil then -- 0.1.0 had glow on/off
+      if row.glowStyle == nil then row.glowStyle = row.glow and "ants" or "none" end
+      row.glow = nil
+    end
+    Merge(row, ROW_DEFAULTS)
+    if type(row.pos) ~= "table" then row.pos = NewRow(i).pos end
+  end
+  -- The off hand was first added at the end of the order: put it after the
+  -- main hand, and drop the short-lived shift-click setting.
+  if DB.cons then DB.cons.ohShift = nil end
+  if not DB.ohPlaced and type(DB.order) == "table" then
+    for n = #DB.order, 1, -1 do
+      if DB.order[n] == "cons:weaponoh" then table.remove(DB.order, n) end
+    end
+    DB.ohPlaced = true
+  end
+  -- Well Fed's own warning time became its row's.
+  local warn = DB.cons and DB.cons.wellFedWarn
+  if warn then
+    local row = DB.rows[ns.RowOf("cons:food")]
+    if warn > 0 and row and (row.warn or 0) == 0 then row.warn = warn end
+    DB.cons.wellFedWarn = nil
+  end
+end
+
+function ns.DB() return DB end
+function ns.CDB() return CDB end
+ns.DEFAULTS = DEFAULTS
+
+---------------------------------------------------------------------------
+-- Events
+---------------------------------------------------------------------------
+
+local f = CreateFrame("Frame")
+local function reg(event) pcall(f.RegisterEvent, f, event) end
+
+reg("ADDON_LOADED")
+reg("PLAYER_LOGIN")
+reg("PLAYER_ENTERING_WORLD")
+reg("PLAYER_REGEN_ENABLED")
+reg("PLAYER_REGEN_DISABLED")
+reg("GROUP_ROSTER_UPDATE")
+reg("UNIT_AURA")
+reg("BAG_UPDATE_DELAYED")
+reg("GET_ITEM_INFO_RECEIVED")
+reg("ITEM_DATA_LOAD_RESULT")
+reg("SPELL_DATA_LOAD_RESULT")
+reg("UNIT_INVENTORY_CHANGED")
+reg("PLAYER_EQUIPMENT_CHANGED")
+reg("SPELLS_CHANGED")
+reg("PLAYER_LEVEL_UP")
+reg("ZONE_CHANGED_NEW_AREA")
+reg("PLAYER_ALIVE")
+reg("PLAYER_UNGHOST")
+reg("PLAYER_DEAD")
+reg("PLAYER_CONTROL_GAINED")
+reg("UNIT_CONNECTION")
+
+local function GroupUnit(unit)
+  return unit == "player" or (unit and (unit:find("^party%d") or unit:find("^raid%d"))) ~= nil
+end
+
+f:SetScript("OnEvent", function(_, event, arg1)
+  if event == "ADDON_LOADED" then
+    if arg1 ~= ADDON then return end
+    MayBuffDB = Merge(MayBuffDB or {}, DEFAULTS)
+    MayBuffCharDB = Merge(MayBuffCharDB or {}, CHAR_DEFAULTS)
+    DB, CDB = MayBuffDB, MayBuffCharDB
+    SetupRows()
+    return
+  end
+  if not DB then return end
+
+  if event == "PLAYER_LOGIN" then
+    _, myClass = UnitClass("player")
+    SyncBars()
+    -- Ranges and timers change without an event; look again every 2 seconds.
+    C_Timer.NewTicker(2, function()
+      if not InCombatLockdown() then RequestRefresh() end
+    end)
+    RequestRefresh()
+    -- The settings window itself is built on first /maybuff.
+    if ns.RegisterOptionsEntry then ns.RegisterOptionsEntry() end
+  elseif event == "PLAYER_ENTERING_WORLD" then
+    wipe(dismissed) -- middle-click hides last until the next loading screen
+    RequestRefresh()
+  elseif event == "PLAYER_REGEN_DISABLED" then
+    StopMoving() -- fires just before the lockdown starts
+    CombatStart()
+    if previewing then
+      previewing = false
+      if ns.RefreshOptions then ns.RefreshOptions() end
+    end
+  elseif event == "PLAYER_REGEN_ENABLED" then
+    CombatEnd()
+    SyncBars() -- a preview that combat ended leaves its drag boxes to hide
+    Refresh()
+  elseif event == "UNIT_AURA" or event == "UNIT_CONNECTION" then
+    if GroupUnit(arg1) then RequestRefresh() end
+  elseif event == "BAG_UPDATE_DELAYED" then
+    foodScan = nil
+    RequestRefresh()
+  elseif event == "GET_ITEM_INFO_RECEIVED" or event == "ITEM_DATA_LOAD_RESULT"
+      or event == "SPELL_DATA_LOAD_RESULT" then
+    -- Only a food scan that was waiting for item or spell data needs redoing.
+    if foodPending or not foodNames then
+      foodPending = false
+      foodScan = nil
+      RequestRefresh()
+    end
+  elseif event == "UNIT_INVENTORY_CHANGED" then
+    if arg1 == "player" then RequestRefresh() end
+  else
+    RequestRefresh()
+  end
+end)
+
+---------------------------------------------------------------------------
+-- Slash command
+---------------------------------------------------------------------------
+
+SLASH_MAYBUFF1 = "/maybuff"
+SLASH_MAYBUFF2 = "/mbuff"
+SlashCmdList.MAYBUFF = function(msg)
+  if not DB then return end
+  msg = strtrim(msg or ""):lower()
+  if msg == "lock" or msg == "unlock" then
+    ns.SetLocked(msg == "lock")
+    if ns.RefreshOptions then ns.RefreshOptions() end
+  elseif msg == "reset" then
+    ns.ResetPosition()
+    print(TAG .. "rows moved back to the middle of the screen.")
+  elseif ns.ToggleOptions then
+    ns.ToggleOptions()
+  end
+end

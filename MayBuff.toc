@@ -1,0 +1,11 @@
+## Interface: 16001
+## Title: MayBuff
+## Notes: Reminds you of missing raid buffs and consumables. Click an icon to cast or use it. /maybuff for settings.
+## Author: Maylane
+## X-Credits: Modelled on EllesmereUI's Aura Buff Reminders by Ellesmere
+## Version: @project-version@
+## SavedVariables: MayBuffDB
+## SavedVariablesPerCharacter: MayBuffCharDB
+Data.lua
+MayBuff.lua
+Options.lua
