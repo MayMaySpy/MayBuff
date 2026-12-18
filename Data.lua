@@ -171,3 +171,11 @@ D.DRINKS = {
 D.CHILI = {
   { 12217, 15852 }, -- Dragonbreath Chili
 }
+
+-- +1 melee damage: Minor Force (WoW: Forever) and the Alliance Bogling Root
+-- share one buff that stacks with the rest. Their buff IDs are not known:
+-- MayBuff finds the buff by the names of the items' use spells. { item }.
+D.MINOR_FORCE = {
+  { 247755 }, -- Minor Force
+  { 5206 },   -- Bogling Root (Alliance; item ID from memory)
+}

@@ -331,6 +331,8 @@ local DESC = {
   ["cons:flask"] = "Shows while no flask is active and you carry one. Click the icon to drink it. \"Best for "
     .. "where I am\" takes a Hyjal (Natural) flask in Mount Hyjal, Hyjal Summit and the Barrow Deeps, and a "
     .. "classic flask everywhere else.",
+  ["cons:force"] = "Shows while the +1 melee damage buff of Minor Force or Bogling Root (Alliance) is not "
+    .. "up and you carry one of them. It is its own buff and stacks with your food, flask and elixirs.",
   ["cons:chili"] = "Shows while Dragonbreath Chili's buff is not up and you carry some. It stacks with Well "
     .. "Fed: eat your food first, then use the chili close to the pull, as it lasts only 10 minutes.",
   ["cons:drink"] = "Shows while none of these drink buffs is up (Rumsey Rum Black Label, Gordok Green Grog, "
@@ -556,6 +558,8 @@ local function BuildConsPage(page)
   reminderLine(c3, reminder("cons:weaponoh"), IN, ly, ohRow, { width = USE_W, choices = WeaponChoices,
     get = function() return CDB().weaponOH end, set = function(v) CDB().weaponOH = v end })
   ly = ly - LH
+  reminderLine(c3, reminder("cons:force"), IN, ly, rowX)
+  ly = ly - LH
   reminderLine(c3, reminder("cons:camp"), IN, ly, rowX)
   ly = ly - LH
   reminderLine(c3, reminder("cons:censer"), IN, ly, rowX)
@@ -765,22 +769,7 @@ local function BuildRowsPage(page)
     left:SetEnabled(selIn and keys[1] ~= selected)
     right:SetEnabled(selIn and keys[#keys] ~= selected)
   end
-  y = y - c3:GetHeight() - GAP
-
-  -- In combat
-  local c4 = card(page, y, 0, "In combat",
-    "The clickable icons hide in combat: the game allows no changes to them there, and hides most buff "
-      .. "data from addons.")
-  ly = top(c4) - 8
-  check(c4, "Show look-only icons for buffs that run out during a fight", IN, ly,
-    function() return DB().combatWarn end, function(v) DB().combatWarn = v end,
-    "Look-only icons in combat",
-    "Before the pull MayBuff notes when each of your buffs ends. If one of those times passes during the "
-      .. "fight, its icon shows in its row with a red border. You can't click it to use the item: use it from "
-      .. "your bags or action bars. Clicking the icon hides it until the fight ends. A buff lost early "
-      .. "(dispelled, or by dying) is only noticed after the fight.")
-  c4:SetHeight(-ly + LH + 8)
-  y = y - c4:GetHeight()
+  y = y - c3:GetHeight()
   return -y
 end
 
@@ -1233,7 +1222,7 @@ function ns.BuildOptions()
   -- What the icons in game do
   local legend = grey(label(gui, "In game: click a coloured icon to cast or use it. Grey icons only remind you "
     .. "(Camp, Well Fed with no food) or, for a groupmate's buff, ask your group in chat. Middle-click hides "
-    .. "an icon until the next loading screen. In combat only look-only icons show, for buffs that run out."))
+    .. "an icon until the next loading screen."))
   legend:SetPoint("BOTTOMLEFT", gui, "BOTTOMLEFT", NAV_W + PAD, 14)
   legend:SetPoint("RIGHT", gui, "RIGHT", -PAD, 0)
   local legendLine = gui:CreateTexture(nil, "ARTWORK")

@@ -18,7 +18,6 @@ ns.TAG = TAG
 local DEFAULTS = {
   enabled = true,
   locked = true,
-  combatWarn = true,  -- look-only icons in combat for buffs that run out mid-fight
   assign = {},        -- reminder key -> row number (rows themselves: SetupRows)
   order = {},         -- reminder keys in the order their icons show (ns.OrderedKeys)
   cats = {},          -- the user's changes to the item categories (ns.CatEntries)
@@ -40,6 +39,7 @@ local DEFAULTS = {
     weapon = true,
     weaponOH = true,     -- also the off hand (when it holds a weapon)
     chili = false,       -- Dragonbreath Chili (stacks with Well Fed)
+    force = false,       -- Minor Force / Bogling Root (+1 melee damage, stacks with the rest)
     camp = false,
     censer = true,
     where = { world = false, dungeon = true, raid = true },
@@ -238,9 +238,12 @@ local function InRange(unit, spell)
     if ok and not secret(r) and r ~= nil then return r == true end
   end
   local ok, inRange, checked = pcall(UnitInRange, unit)
-  if not ok or secret(inRange) or secret(checked) then return false end
-  if checked then return inRange and true or false end
-  return UnitIsVisible(unit) and true or false
+  if ok and not secret(inRange) and not secret(checked) and checked then
+    return inRange and true or false
+  end
+  -- Range can't be told: count them if they are near enough to be seen.
+  local vok, vis = pcall(UnitIsVisible, unit)
+  return vok and not secret(vis) and vis and true or false
 end
 
 -- Seconds left on an aura when that is under its row's warning time, else
@@ -303,6 +306,31 @@ end
 --   entry = { key, type ("spell"/"item"/"macro"/nil), spell, unit, item,
 --             macro, icon, label, count, tipSpell, tipItem, note }
 ---------------------------------------------------------------------------
+
+-- /maybuff debug: how each raid buff you cast counts the group.
+function ns.DebugGroup()
+  print(TAG .. string.format("group: %s, raid %s, %d members, count groupmates %s",
+    tostring(IsInGroup()), tostring(IsInRaid()), GetNumGroupMembers() or 0, tostring(DB.raid.checkGroup)))
+  for _, b in ipairs(D.RAID_BUFFS) do
+    local single = b.class == myClass and Highest(b.single)
+    local group = b.class == myClass and Highest(b.group)
+    if single or group then
+      local n, gone, notYou, far, has, lacks, unknown = 0, 0, 0, 0, 0, 0, 0
+      for _, u in ipairs(GroupUnits()) do
+        n = n + 1
+        if not Buffable(u) then gone = gone + 1
+        elseif not Serves(b, select(2, UnitClass(u))) then notYou = notYou + 1
+        elseif not InRange(u, single or group) then far = far + 1
+        else
+          local on = BuffOn(u, b)
+          if on then has = has + 1 elseif on == false then lacks = lacks + 1 else unknown = unknown + 1 end
+        end
+      end
+      print(string.format("  %s: %d units; offline/dead %d, wrong class %d, out of range %d; "
+        .. "have %d, missing %d, can't tell %d", b.label, n, gone, notYou, far, has, lacks, unknown))
+    end
+  end
+end
 
 local GROUP_CAST_MIN = 3 -- missing members before the group version (and its reagent) is used
 
@@ -467,6 +495,7 @@ do
   AddCat("flask", "Flasks", "items", pairsOf(D.FLASKS), "Consumables")
   AddCat("drink", "Drinks (Rumsey Rum, Gordok Grog...)", "items", pairsOf(D.DRINKS), "Consumables")
   AddCat("chili", "Dragonbreath Chili", "items", pairsOf(D.CHILI), "Consumables")
+  AddCat("force", "+1 melee damage", "items", pairsOf(D.MINOR_FORCE), "Consumables")
   AddCat("foods", "Well Fed: foods to eat", "eat", {}, "Consumables")
   -- Its entries beyond your additions: the Well Fed foods found in the bags.
   CATS.foods.extra = function()
@@ -858,6 +887,20 @@ local function CollectCons(out)
     end
   end
 
+  local force = When(c.force and not dismissed["cons:force"], function() return CatAura("force") end)
+  local forceLeft = Expiring(force, "cons:force")
+  if force == false or forceLeft then
+    local item = BestItem(CatItems("force"))
+    if item then
+      out[#out + 1] = {
+        key = "cons:force", type = "item", item = item, icon = ItemIcon(item), label = "Force",
+        tipItem = item, count = forceLeft and FmtLeft(forceLeft) or ItemCount(item),
+        note = forceLeft and "Your +1 melee damage is running out."
+          or "+1 melee damage. It stacks with your other buffs.",
+      }
+    end
+  end
+
   local camp = When(c.camp and not dismissed["cons:camp"], function() return PlayerAura(D.CAMP_BENEFITS) end)
   local campLeft = Expiring(camp, "cons:camp")
   if camp == false or campLeft then
@@ -945,6 +988,7 @@ ConsReminder("weapon", "weapon", "Main hand stone or oil", "MH",
   function() return ItemIcon(D.WEAPON_ITEMS[1].items[1]) end)
 ConsReminder("weaponoh", "weaponOH", "Off hand stone or oil", "OH",
   function() return ItemIcon(D.WEAPON_ITEMS[6].items[1]) end)
+ConsReminder("force", "force", "+1 melee damage (Minor Force, Bogling Root)", "Force", function() return ItemIcon(D.MINOR_FORCE[1][1]) end)
 ConsReminder("camp", "camp", "Camp Benefits", "Camp", function() return SpellIcon(D.CAMP_BENEFITS) end)
 ConsReminder("censer", "censer", "Arcane Censer (in dungeons)", "Censer",
   function() return ItemIcon(D.CENSER_ITEMS[1]) end)
@@ -1028,6 +1072,9 @@ local function CollectPreview(out)
       out[#out + 1] = {
         key = r.key, icon = r.icon(), label = r.short, preview = true,
         note = "Preview of the " .. r.label .. " reminder.",
+        -- a sample group count, as it shows in a group
+        count = r.key:find("^raid:") and DB.raid.checkGroup
+          and (DB.raid.countStyle == "missing" and 3 or "12/15") or nil,
       }
     end
   end
@@ -1387,161 +1434,8 @@ local function SyncBars()
   end
 end
 
----------------------------------------------------------------------------
--- In combat
---   The clickable rows hide in combat (the game locks secure buttons), and
---   buff data is mostly hidden from addons there. So every out-of-combat
---   refresh notes when each buff you have now ends; in combat, once one of
---   those times passes, a look-only icon shows in that reminder's row. A
---   click on it hides it for the rest of the fight. A buff lost early (a
---   dispel, death) is only noticed once combat ends.
----------------------------------------------------------------------------
-
-local combatEnds = {}   -- reminder key -> GetTime() its buff ends
-local combatHidden = {} -- keys clicked away this fight
-local combatBars = {}   -- per row: { anchor, icons = {} }
-local combatTicker, combatSig
-
-local function NoteEnd(key, aura)
-  if type(aura) ~= "table" then return end
-  local exp = aura.expirationTime
-  if exp and not secret(exp) and exp > 0 then combatEnds[key] = exp end
-end
-
-local function NoteCombatEnds()
-  wipe(combatEnds)
-  if not DB.combatWarn or not DB.enabled then return end
-  local rb = DB.raid
-  if rb.enabled and WhereOK(rb.where) then
-    for _, b in ipairs(D.RAID_BUFFS) do
-      local key = "raid:" .. b.key
-      if rb.buffs[b.key] and not dismissed[key] then NoteEnd(key, BuffOn("player", b)) end
-    end
-  end
-  local c = DB.cons
-  if not c.enabled or not WhereOK(c.where) then return end
-  local function on(key, flag) return flag and not dismissed[key] end
-  if on("cons:food", c.wellFed) then NoteEnd("cons:food", WellFedAura()) end
-  if on("cons:flask", c.flask) then NoteEnd("cons:flask", CatAura("flask")) end
-  if on("cons:drink", c.drink) then NoteEnd("cons:drink", CatAura("drink")) end
-  if on("cons:chili", c.chili) then NoteEnd("cons:chili", ChiliAura()) end
-  if on("cons:camp", c.camp) then NoteEnd("cons:camp", PlayerAura(D.CAMP_BENEFITS)) end
-  if on("cons:censer", c.censer) then NoteEnd("cons:censer", PlayerAura(D.CENSER_BUFF)) end
-  if c.elixirs then
-    for _, st in ipairs(D.STATS) do
-      local key = "stat:" .. st.key
-      if on(key, CDB.stats[st.key]) then NoteEnd(key, StatCovered(st)) end
-    end
-  end
-  for _, h in ipairs({ { 16, "cons:weapon", c.weapon }, { 17, "cons:weaponoh", c.weaponOH } }) do
-    if on(h[2], h[3]) then
-      local has, secs = HandEnchant(h[1])
-      if has and secs then combatEnds[h[2]] = GetTime() + secs end
-    end
-  end
-end
-
-local function CombatIcon(cb)
-  local f = CreateFrame("Frame", nil, cb.anchor)
-  f:EnableMouse(true)
-  local bg = f:CreateTexture(nil, "BACKGROUND")
-  bg:SetPoint("TOPLEFT", -1, 1)
-  bg:SetPoint("BOTTOMRIGHT", 1, -1)
-  bg:SetColorTexture(0, 0, 0, 0.9)
-  f.icon = f:CreateTexture(nil, "ARTWORK")
-  f.icon:SetAllPoints()
-  f.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-  f.label = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-  f.label:SetPoint("TOP", f, "BOTTOM", 0, -2)
-  f.label:SetJustifyH("CENTER")
-  f:SetScript("OnMouseUp", function(self)
-    if self.key then combatHidden[self.key] = true end
-    combatSig = nil
-    self:Hide()
-  end)
-  f:SetScript("OnEnter", function(self)
-    GameTooltip:SetOwner(self, "ANCHOR_TOP")
-    GameTooltip:SetText(ns.LabelOf(self.key))
-    GameTooltip:AddLine("Ran out during this fight. Use it from your bags or action bars; MayBuff can't "
-      .. "see buffs in combat. Click to hide this until the fight ends.", 1, 1, 1, true)
-    GameTooltip:Show()
-  end)
-  f:SetScript("OnLeave", GameTooltip_Hide)
-  cb.icons[#cb.icons + 1] = f
-  return f
-end
-
-local function CombatCheck()
-  if not combatTicker then return end -- only between combat start and end
-  local now = GetTime()
-  local lists = {}
-  for i = 1, #DB.rows do lists[i] = {} end
-  for _, key in ipairs(ns.OrderedKeys()) do
-    local ends = combatEnds[key]
-    if ends and ends <= now and not combatHidden[key] then
-      local list = lists[ns.RowOf(key)]
-      list[#list + 1] = key
-    end
-  end
-  local parts = {}
-  for i, l in ipairs(lists) do parts[i] = table.concat(l, ",") end
-  local sig = table.concat(parts, ";")
-  if sig == combatSig then return end
-  combatSig = sig
-  for i, row in ipairs(DB.rows) do
-    local cb = combatBars[i]
-    if not cb then
-      cb = { anchor = CreateFrame("Frame", nil, UIParent), icons = {} }
-      cb.anchor:SetFrameStrata("MEDIUM")
-      combatBars[i] = cb
-    end
-    local p = row.pos
-    cb.anchor:ClearAllPoints()
-    cb.anchor:SetPoint(p[1], UIParent, p[2], p[3], p[4])
-    cb.anchor:SetSize(row.size, row.size)
-    cb.anchor:Show()
-    local list = lists[i]
-    local size, gap = row.size, row.spacing
-    for n, key in ipairs(list) do
-      local f = cb.icons[n] or CombatIcon(cb)
-      local r = BY_KEY[key]
-      f.key = key
-      f:SetSize(size, size)
-      f.icon:SetTexture(r and r.icon() or 134400)
-      f.label:SetWidth(size + gap)
-      f.label:SetText(row.labels and (r and r.short or key) or "")
-      SetGlow(f, "border", "red")
-      SizeGlow(f)
-      PlaceIcon(f, cb.anchor, row, n, #list)
-      f:Show()
-    end
-    for n = #list + 1, #cb.icons do cb.icons[n]:Hide() end
-  end
-  for i = #DB.rows + 1, #combatBars do combatBars[i].anchor:Hide() end
-end
-
-local function CombatStart()
-  wipe(combatHidden)
-  combatSig = nil
-  if not DB.combatWarn or not next(combatEnds) then return end
-  if combatTicker then combatTicker:Cancel() end
-  combatTicker = C_Timer.NewTicker(0.5, CombatCheck)
-  CombatCheck()
-end
-
-local function CombatEnd()
-  if combatTicker then combatTicker:Cancel() combatTicker = nil end
-  combatSig = nil
-  for _, cb in ipairs(combatBars) do
-    for _, f in ipairs(cb.icons) do f:Hide() end
-    cb.anchor:Hide()
-  end
-end
-ns.CombatCheck = CombatCheck -- for tests
-
 local function Refresh()
   if not DB or not bars[1] or InCombatLockdown() then return end -- combat end refreshes
-  NoteCombatEnds()
   local lists = {}
   for i = 1, #DB.rows do lists[i] = {} end
   wipe(askNames)
@@ -1687,6 +1581,7 @@ local function SetupRows()
   -- The off hand was first added at the end of the order: put it after the
   -- main hand, and drop the short-lived shift-click setting.
   if DB.cons then DB.cons.ohShift = nil end
+  DB.combatWarn = nil -- the in-combat icons were removed in 0.1.2
   if not DB.ohPlaced and type(DB.order) == "table" then
     for n = #DB.order, 1, -1 do
       if DB.order[n] == "cons:weaponoh" then table.remove(DB.order, n) end
@@ -1765,13 +1660,11 @@ f:SetScript("OnEvent", function(_, event, arg1)
     RequestRefresh()
   elseif event == "PLAYER_REGEN_DISABLED" then
     StopMoving() -- fires just before the lockdown starts
-    CombatStart()
     if previewing then
       previewing = false
       if ns.RefreshOptions then ns.RefreshOptions() end
     end
   elseif event == "PLAYER_REGEN_ENABLED" then
-    CombatEnd()
     SyncBars() -- a preview that combat ended leaves its drag boxes to hide
     Refresh()
   elseif event == "UNIT_AURA" or event == "UNIT_CONNECTION" then
@@ -1806,6 +1699,8 @@ SlashCmdList.MAYBUFF = function(msg)
   if msg == "lock" or msg == "unlock" then
     ns.SetLocked(msg == "lock")
     if ns.RefreshOptions then ns.RefreshOptions() end
+  elseif msg == "debug" then
+    ns.DebugGroup()
   elseif msg == "reset" then
     ns.ResetPosition()
     print(TAG .. "rows moved back to the middle of the screen.")

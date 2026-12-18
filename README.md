@@ -34,6 +34,8 @@ please? Thanks!"), at most once every 15 seconds.
   Beatdown is up and you carry one. They stack with elixirs and flasks.
 - **Dragonbreath Chili** (off until you switch it on): its own buff, on top of
   Well Fed. Eat your food first, then use the chili near the pull.
+- **+1 melee damage** (off until you switch it on): Minor Force or the Alliance
+  Bogling Root. They share one buff, which stacks with everything else.
 - **Elixirs and scrolls**: tick the stats this character uses (Intellect,
   Agility, Spell Power, ...). A stat shows while none of its elixirs or scrolls
   is active and you carry one; the click uses the best one you have.
@@ -75,15 +77,12 @@ It ends when you close the window.
 - **Grey** icons only remind you (Camp, Well Fed with no food), or ask your
   group for a buff.
 - **Middle-click** an icon to hide it until the next loading screen.
-- The clickable icons hide in combat (the game allows no changes to them
-  there) and come back when it ends. Instead, if a buff you had at the pull
-  runs out during the fight, a look-only icon with a red border shows in its
-  row. Use the item from your bags or bars; click the icon to hide it. A buff
-  lost early (dispelled, or by dying) is only noticed after the fight. Switch
-  this off on Rows & order.
+- The icons hide in combat (the game allows no changes to clickable icons
+  there) and come back when it ends.
 - `/maybuff unlock` shows a strip above every row that you can drag; `/maybuff lock`
   fixes them in place. `/maybuff reset` puts the rows back in the middle of
-  the screen.
+  the screen. `/maybuff debug` shows how each raid buff you cast counts the
+  group (who is out of range, who has it), if the count looks wrong.
 
 ## Credits
 

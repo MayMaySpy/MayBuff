@@ -1,6 +1,18 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.2
+
+- Removed the look-only icons in combat. The icons now simply hide in combat
+  and come back when it ends.
+- Raid buffs: groupmates whose range can't be told are counted when they are
+  near enough to be seen, so the group count (12/15) no longer goes missing.
+- New reminder: +1 melee damage from Minor Force or Bogling Root (Alliance),
+  its own buff that stacks with the rest. Off until you switch it on, under
+  Consumables, Weapon and more.
+- Preview shows a sample group count on the raid buffs.
+- `/maybuff debug` lists how each raid buff you cast counts the group.
+
+## 0.1.1
 
 First version. Modelled on the Aura Buff Reminders of EllesmereUI (see Credits
 in the README).
