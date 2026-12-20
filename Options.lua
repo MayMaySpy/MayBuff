@@ -187,9 +187,11 @@ end
 
 local ARROW = " |TInterface\\Buttons\\Arrow-Down-Up:12:12|t"
 local popup
+local editor -- the "My order" list editor (below)
 
 local function ClosePopup()
   if popup then popup:Hide() end
+  if editor then editor:Hide() end
 end
 
 local function OpenPopup(owner, choices, current, onPick)
@@ -274,7 +276,7 @@ local function dropdown(parent, width, x, y, choices, get, set)
   end
   b:SetScript("OnClick", function()
     OpenPopup(b, list(), get(), function(v)
-      set(v)
+      set(v, b)
       changed()
     end)
   end)
@@ -319,6 +321,132 @@ local function SpellIcon(id)
 end
 
 ---------------------------------------------------------------------------
+-- "My order" editor: a list you switch on and sort; the first switched-on
+-- one you carry is used. list: "weapon", "weaponOH" or "flask".
+---------------------------------------------------------------------------
+
+local ORDER_W, ORDER_LH = 320, 26
+
+local function OrderText(list, key)
+  if list == "flask" then return ItemName(key) or ("Item " .. key), ItemIcon(key) end
+  for _, g in ipairs(D.WEAPON_ITEMS) do
+    if g.key == key then return g.label, ItemIcon(g.items[1]) end
+  end
+  return tostring(key)
+end
+
+local function RenderOrder()
+  local list = editor.list
+  local entries = ns.OrderList(list)
+  local function save()
+    ns.SetOrderList(list, entries)
+    changed()
+    RenderOrder()
+  end
+  for _, r in ipairs(editor.rows) do r:Hide() end
+  for i, e in ipairs(entries) do
+    local r = editor.rows[i]
+    if not r then
+      r = CreateFrame("Frame", nil, editor)
+      r:SetHeight(ORDER_LH)
+      r:SetPoint("LEFT", editor, "LEFT", 10, 0)
+      r:SetPoint("RIGHT", editor, "RIGHT", -10, 0)
+      r.tick = CreateFrame("Button", nil, r)
+      r.tick:SetSize(16, 16)
+      r.tick:SetPoint("LEFT", 0, 0)
+      r.tick.bg = fill(r.tick, C.control, "ARTWORK")
+      border(r.tick)
+      r.tick.mark = r.tick:CreateTexture(nil, "OVERLAY")
+      r.tick.mark:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
+      r.tick.mark:SetPoint("TOPLEFT", -3, 3)
+      r.tick.mark:SetPoint("BOTTOMRIGHT", 3, -3)
+      r.num = grey(label(r, ""))
+      r.num:SetPoint("LEFT", r.tick, "RIGHT", 6, 0)
+      r.num:SetWidth(16)
+      r.icon = r:CreateTexture(nil, "ARTWORK")
+      r.icon:SetSize(20, 20)
+      r.icon:SetPoint("LEFT", r.num, "RIGHT", 2, 0)
+      r.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+      r.down = button(r, "", 22, 20)
+      r.down:SetPoint("RIGHT", 0, 0)
+      r.down:SetNormalTexture("Interface\\Buttons\\Arrow-Down-Up")
+      r.up = button(r, "", 22, 20)
+      r.up:SetPoint("RIGHT", r.down, "LEFT", -4, 0)
+      r.up:SetNormalTexture("Interface\\Buttons\\Arrow-Up-Up")
+      r.name = label(r, "")
+      r.name:SetPoint("LEFT", r.icon, "RIGHT", 8, 0)
+      r.name:SetPoint("RIGHT", r.up, "LEFT", -6, 0)
+      r.name:SetWordWrap(false)
+      editor.rows[i] = r
+    end
+    r:SetPoint("TOP", editor, "TOP", 0, -54 - (i - 1) * ORDER_LH)
+    local text, icon = OrderText(list, e[1])
+    r.name:SetText(text)
+    r.icon:SetTexture(icon or 134400)
+    r.icon:SetDesaturated(not e[2])
+    if e[2] then r.name:SetTextColor(C.text[1], C.text[2], C.text[3])
+    else r.name:SetTextColor(C.dim[1], C.dim[2], C.dim[3]) end
+    r.num:SetText(e[2] and i or "")
+    paint(r.tick.bg, e[2] and C.accent or C.control)
+    r.tick.mark:SetShown(e[2])
+    r.tick:SetScript("OnClick", function() e[2] = not e[2]; save() end)
+    r.up:SetEnabled(i > 1)
+    r.down:SetEnabled(i < #entries)
+    r.up:GetNormalTexture():SetDesaturated(i == 1)
+    r.down:GetNormalTexture():SetDesaturated(i == #entries)
+    r.up:SetScript("OnClick", function() entries[i], entries[i - 1] = entries[i - 1], entries[i]; save() end)
+    r.down:SetScript("OnClick", function() entries[i], entries[i + 1] = entries[i + 1], entries[i]; save() end)
+    r:Show()
+  end
+  editor:SetSize(ORDER_W, 54 + #entries * ORDER_LH + 10)
+end
+
+local function OpenOrderEditor(owner, list, title)
+  if popup then popup:Hide() end
+  if not editor then
+    editor = CreateFrame("Frame", "MayBuffOrderEditor", UIParent)
+    editor:SetFrameStrata("FULLSCREEN_DIALOG")
+    editor:SetClampedToScreen(true)
+    editor:EnableMouse(true)
+    fill(editor, C.card, "BORDER")
+    border(editor, { 1, 1, 1, 0.16 })
+    editor.title = label(editor, "", "GameFontNormal")
+    editor.title:SetTextColor(1, 1, 1)
+    editor.title:SetPoint("TOPLEFT", 10, -10)
+    editor.hint = grey(label(editor, "Ticked ones are used, top first: the first one you carry wins. "
+      .. "Unticked ones are never used."))
+    editor.hint:SetPoint("TOPLEFT", editor.title, "BOTTOMLEFT", 0, -4)
+    editor.hint:SetPoint("RIGHT", editor, "RIGHT", -70, 0)
+    local done = button(editor, "Done", 54, 20, true)
+    done:SetPoint("TOPRIGHT", -8, -8)
+    done:SetScript("OnClick", function() editor:Hide() end)
+    editor.rows = {}
+    editor:Hide()
+    -- A click anywhere else closes it.
+    editor:SetScript("OnShow", function(self) pcall(self.RegisterEvent, self, "GLOBAL_MOUSE_DOWN") end)
+    editor:SetScript("OnHide", function(self) self:UnregisterAllEvents() end)
+    editor:SetScript("OnEvent", function(self)
+      if not self:IsMouseOver() and not (self.owner and self.owner:IsMouseOver()) then self:Hide() end
+    end)
+  end
+  editor.list = list
+  editor.owner = owner
+  editor.title:SetText(title)
+  RenderOrder()
+  editor:ClearAllPoints()
+  editor:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", 0, -2)
+  editor:Show()
+end
+
+-- A "use" dropdown's set: picking "My order" (again) opens its editor.
+local function orderSet(field, list, title)
+  return function(v, owner)
+    CDB()[field] = v
+    if v == "order" and owner then OpenOrderEditor(owner, list, title) end
+  end
+end
+
+---------------------------------------------------------------------------
 -- One reminder line: [x] (icon) Name ........ [Row 1 v]
 ---------------------------------------------------------------------------
 
@@ -330,7 +458,7 @@ local DESC = {
     .. "add it under Edit categories, Well Fed foods.",
   ["cons:flask"] = "Shows while no flask is active and you carry one. Click the icon to drink it. \"Best for "
     .. "where I am\" takes a Hyjal (Natural) flask in Mount Hyjal, Hyjal Summit and the Barrow Deeps, and a "
-    .. "classic flask everywhere else.",
+    .. "classic flask everywhere else. \"My order\" uses the first flask you tick that you carry.",
   ["cons:force"] = "Shows while the +1 melee damage buff of Minor Force or Bogling Root (Alliance) is not "
     .. "up and you carry one of them. It is its own buff and stacks with your food, flask and elixirs.",
   ["cons:chili"] = "Shows while Dragonbreath Chili's buff is not up and you carry some. It stacks with Well "
@@ -339,7 +467,8 @@ local DESC = {
     .. "Kreeg's Stout Beatdown) and you carry one. They stack with elixirs and flasks. Click the icon to "
     .. "drink it. Edit the list under Edit categories, Drinks.",
   ["cons:weapon"] = "Shows while your main hand has no stone or oil on it (or it is running out) and you "
-    .. "carry one that fits. Click the icon to put it on.",
+    .. "carry one that fits. Click the icon to put it on. \"My order\" uses the first stone or oil you tick "
+    .. "that fits your weapon and that you carry.",
   ["cons:weaponoh"] = "The same for your off hand, when it holds a weapon. It can use a different stone or oil "
     .. "than the main hand (for example an Elemental Sharpening Stone on the main hand and a Dense Sharpening "
     .. "Stone on the off hand).",
@@ -432,7 +561,12 @@ local function sectionCard(page, title, hint, onText, get, set, where)
   local y = top(c)
   check(c, onText, IN, y, get, set)
   whereRow(c, IN, y - LH, where)
-  c:SetHeight(-(y - LH) + LH + 6)
+  check(c, "In the open world, only in capital cities", IN, y - 2 * LH,
+    function() return where().citiesOnly end, function(v) where().citiesOnly = v end,
+    "Capital cities only",
+    "On: in the open world these reminders only show in Stormwind, Ironforge, Darnassus, Orgrimmar, "
+      .. "Thunder Bluff and Undercity, where you buff up before heading out. Dungeons and raids are not affected.")
+  c:SetHeight(-(y - 2 * LH) + LH + 6)
   return c
 end
 
@@ -490,8 +624,10 @@ end
 -- Page: Consumables
 ---------------------------------------------------------------------------
 
+local ORDER_CHOICE = { "order", "My order (click to edit)" }
+
 local function FlaskChoices()
-  local t = { { "auto", "Best for where I am" } }
+  local t = { { "auto", "Best for where I am" }, ORDER_CHOICE }
   for _, e in ipairs(ns.CatEntries("flask")) do
     if e.item then t[#t + 1] = { e.item, ItemName(e.item) or ("Item " .. e.item) } end
   end
@@ -507,7 +643,7 @@ local function DrinkChoices()
 end
 
 local function WeaponChoices()
-  local t = { { "auto", "Any that fits my weapon" } }
+  local t = { { "auto", "Any that fits my weapon" }, ORDER_CHOICE }
   for _, g in ipairs(D.WEAPON_ITEMS) do t[#t + 1] = { g.key, g.label } end
   return t
 end
@@ -538,7 +674,7 @@ local function BuildConsPage(page)
       .. "shows as a grey reminder when you have none.")
   ly = ly - LH
   reminderLine(c2, reminder("cons:flask"), IN, ly, rowX, { width = USE_W, choices = FlaskChoices,
-    get = function() return CDB().flask end, set = function(v) CDB().flask = v end })
+    get = function() return CDB().flask end, set = orderSet("flask", "flask", "Flask: my order") })
   ly = ly - LH
   reminderLine(c2, reminder("cons:drink"), IN, ly, rowX, { width = USE_W, choices = DrinkChoices,
     get = function() return CDB().drink end, set = function(v) CDB().drink = v end })
@@ -552,11 +688,11 @@ local function BuildConsPage(page)
   rowHead(c3, rowX)
   ly = top(c3)
   reminderLine(c3, reminder("cons:weapon"), IN, ly, rowX, { width = USE_W, choices = WeaponChoices,
-    get = function() return CDB().weapon end, set = function(v) CDB().weapon = v end })
+    get = function() return CDB().weapon end, set = orderSet("weapon", "weapon", "Main hand: my order") })
   ly = ly - LH
   local ohRow = rowX
   reminderLine(c3, reminder("cons:weaponoh"), IN, ly, ohRow, { width = USE_W, choices = WeaponChoices,
-    get = function() return CDB().weaponOH end, set = function(v) CDB().weaponOH = v end })
+    get = function() return CDB().weaponOH end, set = orderSet("weaponOH", "weaponOH", "Off hand: my order") })
   ly = ly - LH
   reminderLine(c3, reminder("cons:force"), IN, ly, rowX)
   ly = ly - LH

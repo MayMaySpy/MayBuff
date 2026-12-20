@@ -148,6 +148,12 @@ D.FLASKS = {
 }
 D.NATURAL_FLASKS = { [274273] = true, [274274] = true, [274275] = true, [274276] = true }
 
+-- Capital cities, for "in the open world, only in capital cities". Matched by
+-- map ID, or else by the zone's English name.
+D.CAPITAL_MAPS = { [1453] = true, [1454] = true, [1455] = true, [1456] = true, [1457] = true, [1458] = true }
+D.CAPITAL_ZONES = { ["Stormwind City"] = true, ["Ironforge"] = true, ["Darnassus"] = true,
+  ["Orgrimmar"] = true, ["Thunder Bluff"] = true, ["Undercity"] = true }
+
 -- Where the Natural flasks' bonus works (English zone names; matched as part
 -- of the zone's name).
 D.HYJAL_ZONES = { "Hyjal", "Barrow Deeps" }

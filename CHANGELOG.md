@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.3
+
+- Weapon stones and oils, and flasks: a new "My order" choice. Tick the ones
+  you want and sort them; MayBuff uses the first ticked one you carry (and,
+  for weapons, that fits). Main hand, off hand and flask each have their own
+  order, saved per character. "Any" and a single fixed pick work as before.
+- Raid buffs and consumables each have a new switch, "In the open world, only
+  in capital cities": with it on, that section's reminders show in the open
+  world only in Stormwind, Ironforge, Darnassus, Orgrimmar, Thunder Bluff and
+  Undercity. Dungeons and raids are not affected.
+
 ## 0.1.2
 
 - Removed the look-only icons in combat. The icons now simply hide in combat

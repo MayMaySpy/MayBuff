@@ -27,7 +27,7 @@ local DEFAULTS = {
     checkGroup = true,   -- count groupmates in range, not just yourself
     countStyle = "have", -- in a group: "have" shows buffed/total (12/15), "missing" how many lack it
     fromOthers = false,  -- remind me of buffs a groupmate of that class can give
-    where = { world = true, dungeon = true, raid = true },
+    where = { world = true, dungeon = true, raid = true }, -- also citiesOnly: open world only in capitals
   },
   cons = {
     enabled = true,
@@ -47,10 +47,13 @@ local DEFAULTS = {
 }
 local CHAR_DEFAULTS = {
   stats = {},          -- stat key -> true: remind me of that elixir or scroll
-  weapon = "auto",     -- main hand: weapon item group key, or "auto"
-  weaponOH = "auto",   -- off hand: weapon item group key, or "auto"
+  weapon = "auto",     -- main hand: weapon item group key, "auto", or "order"
+  weaponOH = "auto",   -- off hand: weapon item group key, "auto", or "order"
   drink = "auto",      -- drink item ID, or "auto"
-  flask = "auto",      -- flask item ID to use, or "auto" (the first one in your bags)
+  flask = "auto",      -- flask item ID to use, "auto" (the first one in your bags), or "order"
+  -- "My order" lists: { { key, on }, ... } top first; nil = every choice, in
+  -- the usual order. Keys: weapon group keys, or flask item IDs.
+  orders = {},
 }
 
 local DB, CDB
@@ -199,9 +202,18 @@ local function InstanceKind()
   return "world"
 end
 
+local function InCapital()
+  local map = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+  if map and D.CAPITAL_MAPS[map] then return true end
+  local zone = GetRealZoneText and GetRealZoneText()
+  return zone ~= nil and D.CAPITAL_ZONES[zone] == true
+end
+
 local function WhereOK(where)
   local kind = InstanceKind()
-  return kind ~= "pvp" and where[kind] == true
+  if kind == "pvp" or where[kind] ~= true then return false end
+  if kind == "world" and where.citiesOnly then return InCapital() end
+  return true
 end
 
 ---------------------------------------------------------------------------
@@ -688,8 +700,53 @@ local function WeaponFits(group, slot)
   return D.BLUNT[subID] == true
 end
 
--- The stone or oil for a hand: the picked group ("auto": the first that fits).
-local function PickWeaponItem(slot, choice)
+-- The choices a "My order" list can hold, in the usual order.
+local function OrderChoices(list)
+  local t = {}
+  if list == "flask" then
+    for _, e in ipairs(ns.CatEntries("flask")) do if e.item then t[#t + 1] = e.item end end
+  else
+    for _, g in ipairs(D.WEAPON_ITEMS) do t[#t + 1] = g.key end
+  end
+  return t
+end
+
+-- A "My order" list (list: "weapon", "weaponOH" or "flask"): { { key, on } },
+-- the saved order first, then choices it does not hold yet (switched off,
+-- except while nothing is saved: then all are on, as in "auto").
+function ns.OrderList(list)
+  local saved, out, seen = CDB.orders[list], {}, {}
+  local valid = {}
+  for _, k in ipairs(OrderChoices(list)) do valid[k] = true end
+  for _, e in ipairs(saved or {}) do
+    if valid[e[1]] and not seen[e[1]] then
+      seen[e[1]] = true
+      out[#out + 1] = { e[1], e[2] == true }
+    end
+  end
+  for _, k in ipairs(OrderChoices(list)) do
+    if not seen[k] then out[#out + 1] = { k, saved == nil } end
+  end
+  return out
+end
+
+function ns.SetOrderList(list, entries) CDB.orders[list] = entries end
+
+-- The stone or oil for a hand: the picked group, the first that fits
+-- ("auto"), or the first switched-on one of your order that fits ("order").
+local function PickWeaponItem(slot, choice, list)
+  if choice == "order" then
+    local byKey = {}
+    for _, g in ipairs(D.WEAPON_ITEMS) do byKey[g.key] = g end
+    for _, e in ipairs(ns.OrderList(list)) do
+      local g = byKey[e[1]]
+      if e[2] and g and WeaponFits(g, slot) then
+        local item = BestItem(CatItems("weapon:" .. g.key))
+        if item then return item, g end
+      end
+    end
+    return
+  end
   for _, g in ipairs(D.WEAPON_ITEMS) do
     if (choice == "auto" or choice == g.key) and WeaponFits(g, slot) then
       local item = BestItem(CatItems("weapon:" .. g.key))
@@ -811,9 +868,16 @@ local function CollectCons(out)
     for _, id in ipairs(flasks) do
       if id == CDB.flask and ItemCount(id) > 0 and ItemUsable(id) then item = id end
     end
+    -- "My order": the first switched-on flask you carry, nothing else.
+    local ordered = CDB.flask == "order"
+    if ordered then
+      for _, e in ipairs(ns.OrderList("flask")) do
+        if e[2] and ItemCount(e[1]) > 0 and ItemUsable(e[1]) then item = e[1] break end
+      end
+    end
     -- "Any": a Hyjal (Natural) flask in its zones, a classic one elsewhere,
     -- else whichever you carry.
-    if not item then
+    if not item and not ordered then
       local hyjal, fit = InHyjal(), {}
       for _, id in ipairs(flasks) do
         if (D.NATURAL_FLASKS[id] == true) == hyjal then fit[#fit + 1] = id end
@@ -861,7 +925,7 @@ local function CollectCons(out)
     if dismissed[key] then return end
     local need, left = HandNeeds(slot, key)
     if not need then return end
-    local item = PickWeaponItem(slot, choice)
+    local item = PickWeaponItem(slot, choice, slot == 17 and "weaponOH" or "weapon")
     if not item then return end
     out[#out + 1] = {
       key = key, type = "macro", macro = "/use item:" .. item .. "\n/use " .. slot, item = item,
