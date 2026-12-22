@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.4 (unreleased)
+
+- The settings window now uses the game's own look: window, buttons, tick
+  boxes, menus and scroll bar.
+- "My order" has an Edit button next to it that opens the list.
+- MayBuff has its own icon in the addon list.
+
 ## 0.1.3
 
 - Weapon stones and oils, and flasks: a new "My order" choice. Tick the ones

@@ -7,38 +7,19 @@ local _, ns = ...
 local D = ns.D
 
 local NAV_W = 168            -- sidebar width
-local W, H = NAV_W + 700, 680
+local W, H = NAV_W + 716, 680
 local PAD = 16
 
--- Flat dark look with one accent colour.
+-- The game's own window, buttons, tick boxes and menus; these are the few
+-- colours used on top.
 local C = {
-  bg      = { 0.067, 0.071, 0.086, 0.97 },
-  nav     = { 0.090, 0.094, 0.114, 1 },
-  card    = { 0.118, 0.125, 0.149, 1 },
-  control = { 0.165, 0.173, 0.204, 1 },
-  hover   = { 0.220, 0.231, 0.271, 1 },
-  border  = { 1, 1, 1, 0.08 },
-  accent  = { 0.27, 0.60, 1.00, 1 },
-  text    = { 0.92, 0.93, 0.95 },
-  dim     = { 0.60, 0.62, 0.67 },
+  line = { 1, 1, 1, 0.15 },
+  gold = { 1, 0.82, 0 },
+  text = { 1, 1, 1 },
+  dim  = { 0.60, 0.62, 0.67 },
 }
 local function paint(tex, c, a) tex:SetColorTexture(c[1], c[2], c[3], a or c[4] or 1) end
 
--- A 1px border around a frame, drawn below its fill.
-local function border(frame, c)
-  local t = frame:CreateTexture(nil, "BACKGROUND", nil, -8)
-  t:SetPoint("TOPLEFT", -1, 1)
-  t:SetPoint("BOTTOMRIGHT", 1, -1)
-  paint(t, c or C.border)
-  return t
-end
-
-local function fill(frame, c, layer)
-  local t = frame:CreateTexture(nil, layer or "BACKGROUND", nil, -7)
-  t:SetAllPoints()
-  paint(t, c)
-  return t
-end
 local gui
 local pages, tabs = {}, {}
 local current = 1
@@ -64,39 +45,31 @@ end
 
 local function grey(fs) fs:SetTextColor(C.dim[1], C.dim[2], C.dim[3]) return fs end
 
--- Flat button. primary: filled with the accent colour.
-local function button(parent, text, width, height, primary)
-  local b = CreateFrame("Button", nil, parent)
+local function button(parent, text, width, height)
+  local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
   b:SetSize(width, height or 22)
-  local base = primary and C.accent or C.control
-  b.bg = fill(b, base, "BACKGROUND")
-  border(b, primary and { 1, 1, 1, 0.18 } or C.border)
-  local hl = b:CreateTexture(nil, "HIGHLIGHT")
-  hl:SetAllPoints()
-  hl:SetColorTexture(1, 1, 1, 0.08)
-  local fs = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  fs:SetPoint("CENTER")
-  b:SetFontString(fs)
-  b:SetNormalFontObject("GameFontHighlightSmall")
-  b:SetDisabledFontObject("GameFontDisableSmall")
   b:SetText(text)
-  b:HookScript("OnEnable", function() paint(b.bg, base) end)
-  b:HookScript("OnDisable", function() paint(b.bg, C.card) end)
   return b
 end
 
--- Flat text box.
 local function editbox(parent, width)
-  local e = CreateFrame("EditBox", nil, parent)
+  local e = CreateFrame("EditBox", nil, parent, "InputBoxTemplate")
   e:SetSize(width, 22)
-  e:SetFontObject("ChatFontNormal")
-  e:SetTextInsets(6, 6, 0, 0)
   e:SetAutoFocus(false)
-  fill(e, C.control)
-  local edge = border(e)
-  e:HookScript("OnEditFocusGained", function() paint(edge, C.accent) end)
-  e:HookScript("OnEditFocusLost", function() paint(edge, C.border) end)
   return e
+end
+
+-- A small up or down arrow, as on the game's scroll bars. dir: "Up"/"Down".
+local function arrow(parent, dir)
+  local b = CreateFrame("Button", nil, parent)
+  b:SetSize(20, 18)
+  local base = "Interface\\Buttons\\UI-ScrollBar-Scroll" .. dir .. "Button-"
+  for _, state in ipairs({ "Normal", "Pushed", "Disabled", "Highlight" }) do
+    b["Set" .. state .. "Texture"](b, base .. (state == "Normal" and "Up" or state == "Pushed" and "Down" or state))
+    local t = b["Get" .. state .. "Texture"](b)
+    if t then t:SetTexCoord(0.2, 0.8, 0.25, 0.75) end
+  end
+  return b
 end
 
 local function tooltip(frame, title, text)
@@ -111,7 +84,7 @@ end
 
 local function divider(parent, y)
   local t = parent:CreateTexture(nil, "ARTWORK")
-  paint(t, C.border)
+  paint(t, C.line)
   t:SetHeight(1)
   t:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, y)
   t:SetPoint("RIGHT", parent, "RIGHT", 0, 0)
@@ -122,39 +95,28 @@ local function changed()
   ns.RefreshOptions()
 end
 
--- A toggle switch bound to get/set; text to its right (also clickable),
--- optional tooltip.
+-- A tick box bound to get/set; text to its right (also clickable), optional
+-- tooltip.
+local BOX = 24
 local function check(parent, text, x, y, get, set, tipTitle, tipText)
-  local cb = CreateFrame("CheckButton", nil, parent)
-  cb:SetSize(30, 16)
-  cb:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y - 4)
-  local track = fill(cb, C.control, "ARTWORK")
-  border(cb)
-  local knob = cb:CreateTexture(nil, "OVERLAY")
-  knob:SetSize(12, 12)
-  local function show()
-    local on = cb:GetChecked()
-    paint(track, on and C.accent or C.control)
-    paint(knob, on and { 1, 1, 1, 1 } or C.dim)
-    knob:ClearAllPoints()
-    knob:SetPoint(on and "RIGHT" or "LEFT", cb, on and "RIGHT" or "LEFT", on and -2 or 2, 0)
-  end
+  local cb = CreateFrame("CheckButton", nil, parent, "UICheckButtonTemplate")
+  cb:SetSize(BOX, BOX)
+  cb:SetPoint("TOPLEFT", parent, "TOPLEFT", x - 3, y + 1)
   local fs = label(parent, text, "GameFontHighlightSmall")
-  fs:SetPoint("LEFT", cb, "RIGHT", 6, 0)
+  fs:SetPoint("LEFT", cb, "RIGHT", 2, 0)
   cb.text = fs
   -- The label widens the click area.
   if text and text ~= "" then
-    cb:SetHitRectInsets(0, -(fs:GetStringWidth() + 8), -3, -3)
+    cb:SetHitRectInsets(0, -(fs:GetStringWidth() + 4), 0, 0)
   end
   cb:SetScript("OnClick", function(s)
-    show()
     set(s:GetChecked() and true or false)
     changed()
   end)
   if tipTitle then
     tooltip(cb, tipTitle, tipText)
   end
-  syncs[#syncs + 1] = function() cb:SetChecked(get() and true or false); show() end
+  syncs[#syncs + 1] = function() cb:SetChecked(get() and true or false) end
   return cb
 end
 
@@ -182,106 +144,50 @@ local function stepper(parent, text, x, y, min, max, step, get, set, labelW, fmt
 end
 
 ---------------------------------------------------------------------------
--- Dropdown: a button that opens a list of choices = { { value, text }, ... }
+-- Dropdown: the game's own menu button. choices = { { value, text }, ... }, or
+-- a function returning one.
 ---------------------------------------------------------------------------
 
-local ARROW = " |TInterface\\Buttons\\Arrow-Down-Up:12:12|t"
-local popup
 local editor -- the "My order" list editor (below)
 
-local function ClosePopup()
-  if popup then popup:Hide() end
+local function CloseEditor()
   if editor then editor:Hide() end
 end
 
-local function OpenPopup(owner, choices, current, onPick)
-  if not popup then
-    popup = CreateFrame("Frame", "MayBuffDropdownList", UIParent)
-    popup:SetFrameStrata("FULLSCREEN_DIALOG")
-    popup:SetClampedToScreen(true)
-    popup:EnableMouse(true)
-    fill(popup, C.card, "BORDER")
-    border(popup, { 1, 1, 1, 0.16 })
-    popup.items = {}
-    popup:Hide()
-    -- A click anywhere else closes the list.
-    popup:SetScript("OnShow", function(self) pcall(self.RegisterEvent, self, "GLOBAL_MOUSE_DOWN") end)
-    popup:SetScript("OnHide", function(self) self:UnregisterAllEvents() end)
-    popup:SetScript("OnEvent", function(self)
-      if not self:IsMouseOver() and not (self.owner and self.owner:IsMouseOver()) then self:Hide() end
-    end)
-  end
-  if popup:IsShown() and popup.owner == owner then
-    popup:Hide()
-    return
-  end
-  local PER_COL, IH = 16, 18
-  local colW = math.max(owner:GetWidth(), 160)
-  for _, it in ipairs(popup.items) do it:Hide() end
-  for i, c in ipairs(choices) do
-    local it = popup.items[i]
-    if not it then
-      it = CreateFrame("Button", nil, popup)
-      it:SetHeight(IH)
-      it.text = label(it, "")
-      it.text:SetPoint("LEFT", 8, 0)
-      it.text:SetPoint("RIGHT", -6, 0)
-      it.text:SetWordWrap(false)
-      local hl = it:CreateTexture(nil, "HIGHLIGHT")
-      hl:SetAllPoints()
-      hl:SetColorTexture(C.accent[1], C.accent[2], C.accent[3], 0.25)
-      popup.items[i] = it
-    end
-    local col, row = math.floor((i - 1) / PER_COL), (i - 1) % PER_COL
-    it:SetWidth(colW)
-    it:ClearAllPoints()
-    it:SetPoint("TOPLEFT", popup, "TOPLEFT", 2 + col * colW, -4 - row * IH)
-    it.text:SetText(c[2])
-    if c[1] == current then it.text:SetTextColor(C.accent[1], C.accent[2], C.accent[3])
-    else it.text:SetTextColor(C.text[1], C.text[2], C.text[3]) end
-    it:SetScript("OnClick", function()
-      popup:Hide()
-      onPick(c[1])
-    end)
-    it:Show()
-  end
-  local cols = math.ceil(#choices / PER_COL)
-  local rows = math.min(#choices, PER_COL)
-  popup:SetSize(cols * colW + 4, rows * IH + 8)
-  popup:ClearAllPoints()
-  popup:SetPoint("TOPLEFT", owner, "BOTTOMLEFT", 0, -2)
-  popup.owner = owner
-  popup:Show()
-end
+local MENU_LINES, MENU_H = 18, 360 -- longer menus scroll
 
--- choices: a table, or a function returning one (rebuilt on every open).
 local function dropdown(parent, width, x, y, choices, get, set)
-  local b = button(parent, "", width)
-  b:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y)
-  local fs = b:GetFontString()
-  if fs then
-    fs:ClearAllPoints()
-    fs:SetPoint("LEFT", 8, 0)
-    fs:SetPoint("RIGHT", -6, 0)
-    fs:SetJustifyH("LEFT")
-    fs:SetWordWrap(false)
-  end
+  local d = CreateFrame("DropdownButton", nil, parent, "WowStyle1DropdownTemplate")
+  d:SetWidth(width)
+  d:SetPoint("TOPLEFT", parent, "TOPLEFT", x, y + 1)
   local function list() return type(choices) == "function" and choices() or choices end
-  function b.sync()
-    local v, text = get(), nil
-    for _, c in ipairs(list()) do
-      if c[1] == v then text = c[2] break end
-    end
-    b:SetText((text or "?") .. ARROW)
+  -- The menu's content and pick as text: it is built again only when that
+  -- changed (another row or category, item names that loaded).
+  local function state()
+    local t = { tostring(get()) }
+    for _, c in ipairs(list()) do t[#t + 1] = tostring(c[1]) .. "=" .. c[2] end
+    return table.concat(t, "\n")
   end
-  b:SetScript("OnClick", function()
-    OpenPopup(b, list(), get(), function(v)
-      set(v, b)
-      changed()
-    end)
+  local built
+  function d.sync()
+    local now = state()
+    if now == built then return end
+    built = now
+    d:GenerateMenu()
+  end
+  local function isPicked(v) return get() == v end
+  local function pick(v)
+    set(v, d)
+    changed()
+  end
+  if d.SetDefaultText then d:SetDefaultText("?") end
+  d:SetupMenu(function(_, root)
+    local cs = list()
+    if #cs > MENU_LINES and root.SetScrollMode then root:SetScrollMode(MENU_H) end
+    for _, c in ipairs(cs) do root:CreateRadio(c[2], isPicked, pick, c[1]) end
   end)
-  syncs[#syncs + 1] = b.sync
-  return b
+  syncs[#syncs + 1] = d.sync
+  return d
 end
 
 local function RowChoices()
@@ -325,7 +231,7 @@ end
 -- one you carry is used. list: "weapon", "weaponOH" or "flask".
 ---------------------------------------------------------------------------
 
-local ORDER_W, ORDER_LH = 320, 26
+local ORDER_W, ORDER_LH, ORDER_TOP = 330, 26, 66
 
 local function OrderText(list, key)
   if list == "flask" then return ItemName(key) or ("Item " .. key), ItemIcon(key) end
@@ -349,17 +255,11 @@ local function RenderOrder()
     if not r then
       r = CreateFrame("Frame", nil, editor)
       r:SetHeight(ORDER_LH)
-      r:SetPoint("LEFT", editor, "LEFT", 10, 0)
-      r:SetPoint("RIGHT", editor, "RIGHT", -10, 0)
-      r.tick = CreateFrame("Button", nil, r)
-      r.tick:SetSize(16, 16)
+      r:SetPoint("LEFT", editor, "LEFT", 14, 0)
+      r:SetPoint("RIGHT", editor, "RIGHT", -14, 0)
+      r.tick = CreateFrame("CheckButton", nil, r, "UICheckButtonTemplate")
+      r.tick:SetSize(22, 22)
       r.tick:SetPoint("LEFT", 0, 0)
-      r.tick.bg = fill(r.tick, C.control, "ARTWORK")
-      border(r.tick)
-      r.tick.mark = r.tick:CreateTexture(nil, "OVERLAY")
-      r.tick.mark:SetTexture("Interface\\Buttons\\UI-CheckBox-Check")
-      r.tick.mark:SetPoint("TOPLEFT", -3, 3)
-      r.tick.mark:SetPoint("BOTTOMRIGHT", 3, -3)
       r.num = grey(label(r, ""))
       r.num:SetPoint("LEFT", r.tick, "RIGHT", 6, 0)
       r.num:SetWidth(16)
@@ -367,19 +267,17 @@ local function RenderOrder()
       r.icon:SetSize(20, 20)
       r.icon:SetPoint("LEFT", r.num, "RIGHT", 2, 0)
       r.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-      r.down = button(r, "", 22, 20)
+      r.down = arrow(r, "Down")
       r.down:SetPoint("RIGHT", 0, 0)
-      r.down:SetNormalTexture("Interface\\Buttons\\Arrow-Down-Up")
-      r.up = button(r, "", 22, 20)
+      r.up = arrow(r, "Up")
       r.up:SetPoint("RIGHT", r.down, "LEFT", -4, 0)
-      r.up:SetNormalTexture("Interface\\Buttons\\Arrow-Up-Up")
       r.name = label(r, "")
       r.name:SetPoint("LEFT", r.icon, "RIGHT", 8, 0)
       r.name:SetPoint("RIGHT", r.up, "LEFT", -6, 0)
       r.name:SetWordWrap(false)
       editor.rows[i] = r
     end
-    r:SetPoint("TOP", editor, "TOP", 0, -54 - (i - 1) * ORDER_LH)
+    r:SetPoint("TOP", editor, "TOP", 0, -ORDER_TOP - (i - 1) * ORDER_LH)
     local text, icon = OrderText(list, e[1])
     r.name:SetText(text)
     r.icon:SetTexture(icon or 134400)
@@ -387,39 +285,29 @@ local function RenderOrder()
     if e[2] then r.name:SetTextColor(C.text[1], C.text[2], C.text[3])
     else r.name:SetTextColor(C.dim[1], C.dim[2], C.dim[3]) end
     r.num:SetText(e[2] and i or "")
-    paint(r.tick.bg, e[2] and C.accent or C.control)
-    r.tick.mark:SetShown(e[2])
+    r.tick:SetChecked(e[2])
     r.tick:SetScript("OnClick", function() e[2] = not e[2]; save() end)
     r.up:SetEnabled(i > 1)
     r.down:SetEnabled(i < #entries)
-    r.up:GetNormalTexture():SetDesaturated(i == 1)
-    r.down:GetNormalTexture():SetDesaturated(i == #entries)
     r.up:SetScript("OnClick", function() entries[i], entries[i - 1] = entries[i - 1], entries[i]; save() end)
     r.down:SetScript("OnClick", function() entries[i], entries[i + 1] = entries[i + 1], entries[i]; save() end)
     r:Show()
   end
-  editor:SetSize(ORDER_W, 54 + #entries * ORDER_LH + 10)
+  editor:SetSize(ORDER_W, ORDER_TOP + #entries * ORDER_LH + 12)
 end
 
 local function OpenOrderEditor(owner, list, title)
-  if popup then popup:Hide() end
   if not editor then
-    editor = CreateFrame("Frame", "MayBuffOrderEditor", UIParent)
+    editor = CreateFrame("Frame", "MayBuffOrderEditor", UIParent, "BasicFrameTemplateWithInset")
     editor:SetFrameStrata("FULLSCREEN_DIALOG")
     editor:SetClampedToScreen(true)
     editor:EnableMouse(true)
-    fill(editor, C.card, "BORDER")
-    border(editor, { 1, 1, 1, 0.16 })
-    editor.title = label(editor, "", "GameFontNormal")
-    editor.title:SetTextColor(1, 1, 1)
-    editor.title:SetPoint("TOPLEFT", 10, -10)
+    editor.title = label(editor, "", "GameFontHighlight")
+    editor.title:SetPoint("TOP", editor, "TOP", 0, -5)
     editor.hint = grey(label(editor, "Ticked ones are used, top first: the first one you carry wins. "
       .. "Unticked ones are never used."))
-    editor.hint:SetPoint("TOPLEFT", editor.title, "BOTTOMLEFT", 0, -4)
-    editor.hint:SetPoint("RIGHT", editor, "RIGHT", -70, 0)
-    local done = button(editor, "Done", 54, 20, true)
-    done:SetPoint("TOPRIGHT", -8, -8)
-    done:SetScript("OnClick", function() editor:Hide() end)
+    editor.hint:SetPoint("TOPLEFT", editor, "TOPLEFT", 14, -34)
+    editor.hint:SetPoint("RIGHT", editor, "RIGHT", -14, 0)
     editor.rows = {}
     editor:Hide()
     -- A click anywhere else closes it.
@@ -438,12 +326,21 @@ local function OpenOrderEditor(owner, list, title)
   editor:Show()
 end
 
--- A "use" dropdown's set: picking "My order" (again) opens its editor.
-local function orderSet(field, list, title)
-  return function(v, owner)
-    CDB()[field] = v
-    if v == "order" and owner then OpenOrderEditor(owner, list, title) end
-  end
+-- For a "use" dropdown: picking "My order" opens its editor, and so does the
+-- Edit button shown beside it while "My order" is picked.
+local function orderUse(field, list, title, choices, width)
+  return {
+    width = width, choices = choices,
+    get = function() return CDB()[field] end,
+    set = function(v, owner)
+      CDB()[field] = v
+      if v == "order" and owner then OpenOrderEditor(owner, list, title) end
+    end,
+    edit = function(owner)
+      if editor and editor:IsShown() and editor.owner == owner then editor:Hide() return end
+      OpenOrderEditor(owner, list, title)
+    end,
+  }
 end
 
 ---------------------------------------------------------------------------
@@ -479,25 +376,23 @@ local DESC = {
     .. "icon to use the best one. Change the list on the Edit categories tab.",
 }
 
--- Layout: pages hold cards (filled panels with a title), lines are LH apart.
+-- Layout: pages hold sections (a gold title over a line), lines are LH apart.
 local LH = 34
 local GAP = 16    -- between cards
-local IN = 18     -- card inner padding
+local IN = 6      -- section inner padding
 
 local function card(parent, y, height, title, hint)
   local c = CreateFrame("Frame", nil, parent)
   c:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, y)
   c:SetPoint("RIGHT", parent, "RIGHT", 0, 0)
   c:SetHeight(height)
-  fill(c, C.card)
-  border(c)
   if title then
     c.title = label(c, title, "GameFontNormal")
-    c.title:SetTextColor(1, 1, 1)
-    c.title:SetPoint("TOPLEFT", c, "TOPLEFT", IN, -16)
+    c.title:SetPoint("TOPLEFT", c, "TOPLEFT", IN, -14)
+    divider(c, -30)
     if hint then
       c.hint = grey(label(c, hint))
-      c.hint:SetPoint("TOPLEFT", c.title, "BOTTOMLEFT", 0, -5)
+      c.hint:SetPoint("TOPLEFT", c, "TOPLEFT", IN, -37)
       c.hint:SetPoint("RIGHT", c, "RIGHT", -IN, 0)
     end
   end
@@ -509,23 +404,30 @@ local function top(c) return c.hint and -60 or -46 end
 
 local ROW_W = 84 -- the "Row n" dropdown
 
--- One reminder: switch, icon, name; optionally a "use" dropdown; its row.
+-- One reminder: tick box, icon, name; optionally a "use" dropdown; its row.
 local function reminderLine(parent, r, x, y, rowX, use)
   local cb = check(parent, "", x, y, function() return r.on() end, function(v) r.set(v) end)
   local icon = parent:CreateTexture(nil, "ARTWORK")
   icon:SetSize(22, 22)
-  icon:SetPoint("LEFT", cb, "RIGHT", 10, 0)
+  icon:SetPoint("LEFT", cb, "RIGHT", 4, 0)
   icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
   cb.text:ClearAllPoints()
   cb.text:SetPoint("LEFT", icon, "RIGHT", 8, 0)
   local name = r.label
   if r.talent then name = name .. " |cff999999(talent)|r" end
   cb.text:SetText(name)
-  cb:SetHitRectInsets(0, -(cb.text:GetStringWidth() + 40), -6, -6)
+  cb:SetHitRectInsets(0, -(cb.text:GetStringWidth() + 36), 0, 0)
   tooltip(cb, r.label, DESC[r.key] or DESC[r.section])
   syncs[#syncs + 1] = function() icon:SetTexture(r.icon() or 134400) end
   if use then
-    dropdown(parent, use.width, rowX - 12 - use.width, y, use.choices, use.get, use.set)
+    local d = dropdown(parent, use.width, rowX - 12 - use.width, y, use.choices, use.get, use.set)
+    if use.edit then
+      local e = button(parent, "Edit", 48)
+      e:SetPoint("RIGHT", d, "LEFT", -6, 0)
+      e:SetScript("OnClick", function() use.edit(e) end)
+      tooltip(e, "My order", "Tick the ones you want and sort them.")
+      syncs[#syncs + 1] = function() e:SetShown(use.get() == "order") end
+    end
   end
   dropdown(parent, ROW_W, rowX, y, RowChoices,
     function() return ns.RowOf(r.key) end, function(v) ns.SetRowOf(r.key, v) end)
@@ -545,14 +447,14 @@ local function whereRow(parent, x, y, where)
   local cx = x + fs:GetStringWidth() + 20
   for _, w in ipairs({ { "world", "the open world" }, { "dungeon", "dungeons" }, { "raid", "raids" } }) do
     local cb = check(parent, w[2], cx, y, function() return where()[w[1]] end, function(v) where()[w[1]] = v end)
-    cx = cx + 30 + 6 + cb.text:GetStringWidth() + 28
+    cx = cx + BOX + cb.text:GetStringWidth() + 28
   end
 end
 
 -- Small grey column heading ("Row") above the row dropdowns of a card.
 local function rowHead(c, rowX, text)
   local h = grey(label(c, text or "Shows in"))
-  h:SetPoint("TOPLEFT", c, "TOPLEFT", rowX + 2, -18)
+  h:SetPoint("TOPLEFT", c, "TOPLEFT", rowX + 2, -15)
 end
 
 -- A section's on/off and where, as the first card of a page.
@@ -605,7 +507,7 @@ local function BuildRaidPage(page)
     "Count groupmates",
     "On: in a group the icon counts the groupmates in range (see the group count below), and a click buffs "
       .. "the first one missing it. Off: only your own buff is checked.")
-  grey(label(c3, "Group count on the icon")):SetPoint("TOPLEFT", c3, "TOPLEFT", IN + 40, ly - LH - 5)
+  grey(label(c3, "Group count on the icon")):SetPoint("TOPLEFT", c3, "TOPLEFT", IN + 23, ly - LH - 5)
   dropdown(c3, 230, IN + 210, ly - LH,
     { { "have", "Buffed / total (12/15)" }, { "missing", "Missing only (3)" } },
     function() return DB().raid.countStyle end, function(v) DB().raid.countStyle = v end)
@@ -624,7 +526,7 @@ end
 -- Page: Consumables
 ---------------------------------------------------------------------------
 
-local ORDER_CHOICE = { "order", "My order (click to edit)" }
+local ORDER_CHOICE = { "order", "My order" }
 
 local function FlaskChoices()
   local t = { { "auto", "Best for where I am" }, ORDER_CHOICE }
@@ -663,7 +565,7 @@ local function BuildConsPage(page)
   -- Food and drink
   local c2 = card(page, y, 0, "Food and drink")
   rowHead(c2, rowX)
-  grey(label(c2, "Use")):SetPoint("TOPLEFT", c2, "TOPLEFT", rowX - 12 - USE_W + 2, -18)
+  grey(label(c2, "Use")):SetPoint("TOPLEFT", c2, "TOPLEFT", rowX - 12 - USE_W + 2, -15)
   local ly = top(c2)
   reminderLine(c2, reminder("cons:food"), IN, ly, rowX)
   ly = ly - LH
@@ -673,8 +575,7 @@ local function BuildConsPage(page)
     "On: the Food reminder only shows when you carry a Well Fed food it can eat for you. Off: it also "
       .. "shows as a grey reminder when you have none.")
   ly = ly - LH
-  reminderLine(c2, reminder("cons:flask"), IN, ly, rowX, { width = USE_W, choices = FlaskChoices,
-    get = function() return CDB().flask end, set = orderSet("flask", "flask", "Flask: my order") })
+  reminderLine(c2, reminder("cons:flask"), IN, ly, rowX, orderUse("flask", "flask", "Flask: my order", FlaskChoices, USE_W))
   ly = ly - LH
   reminderLine(c2, reminder("cons:drink"), IN, ly, rowX, { width = USE_W, choices = DrinkChoices,
     get = function() return CDB().drink end, set = function(v) CDB().drink = v end })
@@ -687,12 +588,10 @@ local function BuildConsPage(page)
   local c3 = card(page, y, 0, "Weapon and more")
   rowHead(c3, rowX)
   ly = top(c3)
-  reminderLine(c3, reminder("cons:weapon"), IN, ly, rowX, { width = USE_W, choices = WeaponChoices,
-    get = function() return CDB().weapon end, set = orderSet("weapon", "weapon", "Main hand: my order") })
+  reminderLine(c3, reminder("cons:weapon"), IN, ly, rowX, orderUse("weapon", "weapon", "Main hand: my order", WeaponChoices, USE_W))
   ly = ly - LH
   local ohRow = rowX
-  reminderLine(c3, reminder("cons:weaponoh"), IN, ly, ohRow, { width = USE_W, choices = WeaponChoices,
-    get = function() return CDB().weaponOH end, set = orderSet("weaponOH", "weaponOH", "Off hand: my order") })
+  reminderLine(c3, reminder("cons:weaponoh"), IN, ly, ohRow, orderUse("weaponOH", "weaponOH", "Off hand: my order", WeaponChoices, USE_W))
   ly = ly - LH
   reminderLine(c3, reminder("cons:force"), IN, ly, rowX)
   ly = ly - LH
@@ -764,7 +663,7 @@ local function BuildRowsPage(page)
     if sel > n then sel = n end
     for i, b in ipairs(picks) do
       b:SetShown(i <= n)
-      if i == sel then paint(b.bg, C.accent) else paint(b.bg, C.control) end
+      if i == sel then b:LockHighlight() else b:UnlockHighlight() end
     end
     addBtn:ClearAllPoints()
     addBtn:SetPoint("TOPLEFT", c1, "TOPLEFT", IN + n * 68 + 8, ly)
@@ -775,7 +674,7 @@ local function BuildRowsPage(page)
   -- The picked row's settings, in two columns
   local c2 = card(page, y, 0, "Row 1")
   local del = button(c2, "Remove row", 100, 22)
-  del:SetPoint("TOPRIGHT", c2, "TOPRIGHT", -IN, -12)
+  del:SetPoint("TOPRIGHT", c2, "TOPRIGHT", -IN, -5)
   del:SetScript("OnClick", function() ns.RemoveRow(sel); selected = nil; changed() end)
   tooltip(del, "Remove row", "Its reminders go back to their usual row; the rows after it move up.")
   ly = top(c2)
@@ -849,7 +748,7 @@ local function BuildRowsPage(page)
     ib.sel = ib:CreateTexture(nil, "BACKGROUND")
     ib.sel:SetPoint("TOPLEFT", -3, 3)
     ib.sel:SetPoint("BOTTOMRIGHT", 3, -3)
-    paint(ib.sel, C.accent)
+    paint(ib.sel, C.gold)
     local hl = ib:CreateTexture(nil, "HIGHLIGHT")
     hl:SetAllPoints()
     hl:SetColorTexture(1, 1, 1, 0.2)
@@ -1155,7 +1054,7 @@ local function ShowTab(i)
     p:SetShown(n == i)
     tabs[n]:SetSelected(n == i)
   end
-  ClosePopup()
+  CloseEditor()
   ns.RefreshOptions()
 end
 
@@ -1167,37 +1066,40 @@ function ns.RefreshOptions()
   gui.lock:SetText(DB().locked and "Unlock rows" or "Lock rows")
 end
 
--- One sidebar entry: a flat button with an accent bar while selected.
+-- One sidebar entry, highlighted like a line in the quest log.
 local function navButton(parent, text, sub, y)
   local b = CreateFrame("Button", nil, parent)
   b:SetHeight(40)
-  b:SetPoint("TOPLEFT", parent, "TOPLEFT", 8, y)
-  b:SetPoint("RIGHT", parent, "RIGHT", -8, 0)
-  local bg = b:CreateTexture(nil, "BACKGROUND")
-  bg:SetAllPoints()
-  local bar = b:CreateTexture(nil, "ARTWORK")
-  bar:SetPoint("TOPLEFT")
-  bar:SetPoint("BOTTOMLEFT")
-  bar:SetWidth(3)
-  paint(bar, C.accent)
-  local hl = b:CreateTexture(nil, "HIGHLIGHT")
-  hl:SetAllPoints()
-  hl:SetColorTexture(1, 1, 1, 0.04)
-  local t = label(b, text, "GameFontHighlight")
-  t:SetPoint("TOPLEFT", 14, -7)
+  b:SetPoint("TOPLEFT", parent, "TOPLEFT", 4, y)
+  b:SetPoint("RIGHT", parent, "RIGHT", -4, 0)
+  local function glow(layer, alpha)
+    local g = b:CreateTexture(nil, layer)
+    g:SetAllPoints()
+    g:SetTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight")
+    g:SetBlendMode("ADD")
+    g:SetAlpha(alpha)
+    return g
+  end
+  local bg = glow("BACKGROUND", 0.8)
+  glow("HIGHLIGHT", 0.4)
+  local t = label(b, text, "GameFontNormal")
+  t:SetPoint("TOPLEFT", 10, -7)
   local st = grey(label(b, sub, "GameFontHighlightSmall"))
   st:SetPoint("TOPLEFT", t, "BOTTOMLEFT", 0, -2)
   function b:SetSelected(on)
-    if on then paint(bg, C.hover) else bg:SetColorTexture(0, 0, 0, 0) end
-    bar:SetShown(on)
-    if on then t:SetTextColor(1, 1, 1) else t:SetTextColor(C.text[1], C.text[2], C.text[3]) end
+    bg:SetShown(on)
+    local c = on and C.text or C.gold
+    t:SetTextColor(c[1], c[2], c[3])
   end
   return b
 end
 
+local PAGE_TOP = 34 -- below the title bar
+local BAR = 24      -- room for the scroll bar
+
 function ns.BuildOptions()
   if gui then return end
-  gui = CreateFrame("Frame", "MayBuffFrame", UIParent)
+  gui = CreateFrame("Frame", "MayBuffFrame", UIParent, "BasicFrameTemplateWithInset")
   gui:SetSize(W, H)
   gui:SetPoint("CENTER")
   gui:SetFrameStrata("DIALOG")
@@ -1209,12 +1111,10 @@ function ns.BuildOptions()
   gui:SetScript("OnDragStart", gui.StartMoving)
   gui:SetScript("OnDragStop", gui.StopMovingOrSizing)
   tinsert(UISpecialFrames, "MayBuffFrame") -- Esc closes it
-  fill(gui, C.bg)
-  border(gui, { 1, 1, 1, 0.12 })
   gui:Hide()
   gui:SetScript("OnShow", ns.RefreshOptions)
   gui:SetScript("OnHide", function()
-    ClosePopup()
+    CloseEditor()
     if ns.IsPreviewing() then ns.SetPreview(false) end
   end)
   -- Item names arrive from the server: show them when they do (one refresh
@@ -1230,28 +1130,23 @@ function ns.BuildOptions()
     end)
   end)
 
-  -- Sidebar: name, sections, and the switches that apply everywhere.
-  local nav = CreateFrame("Frame", nil, gui)
-  nav:SetPoint("TOPLEFT")
-  nav:SetPoint("BOTTOMLEFT")
-  nav:SetWidth(NAV_W)
-  fill(nav, C.nav)
-  local navEdge = nav:CreateTexture(nil, "ARTWORK")
-  navEdge:SetPoint("TOPRIGHT")
-  navEdge:SetPoint("BOTTOMRIGHT")
-  navEdge:SetWidth(1)
-  paint(navEdge, C.border)
+  local title = label(gui, "MayBuff", "GameFontHighlight")
+  title:SetPoint("TOP", gui, "TOP", 0, -5)
 
-  local title = label(nav, "May|cff45a0ffBuff|r", "GameFontNormalHuge")
-  title:SetTextColor(1, 1, 1)
-  title:SetPoint("TOPLEFT", nav, "TOPLEFT", 18, -18)
-  local sub = grey(label(nav, "Buff and consumable reminders"))
-  sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -4)
-  sub:SetWidth(NAV_W - 30)
+  -- Sidebar: sections, and the switches that apply everywhere.
+  local nav = CreateFrame("Frame", nil, gui)
+  nav:SetPoint("TOPLEFT", 6, -26)
+  nav:SetPoint("BOTTOMLEFT", 6, 6)
+  nav:SetWidth(NAV_W - 6)
+  local navEdge = nav:CreateTexture(nil, "ARTWORK")
+  navEdge:SetPoint("TOPRIGHT", 0, -6)
+  navEdge:SetPoint("BOTTOMRIGHT", 0, 6)
+  navEdge:SetWidth(1)
+  paint(navEdge, C.line)
 
   -- Settings in the sidebar belong to every page.
   syncs = topSyncs
-  check(nav, "Enabled", 18, -66,
+  check(nav, "Enabled", 14, -14,
     function() return DB().enabled end, function(v) DB().enabled = v end,
     "Enable MayBuff", "Switches every reminder on or off.")
 
@@ -1263,13 +1158,13 @@ function ns.BuildOptions()
   }
   local builders = { BuildRaidPage, BuildConsPage, BuildRowsPage, BuildEditPage }
   for i, n in ipairs(names) do
-    local t = navButton(nav, n[1], n[2], -100 - (i - 1) * 44)
+    local t = navButton(nav, n[1], n[2], -48 - (i - 1) * 44)
     t:SetScript("OnClick", function() ShowTab(i) end)
     tabs[i] = t
   end
 
-  local preview = button(nav, "Preview", NAV_W - 32, 26, true)
-  preview:SetPoint("BOTTOMLEFT", nav, "BOTTOMLEFT", 16, 50)
+  local preview = button(nav, "Preview", NAV_W - 30, 24)
+  preview:SetPoint("BOTTOMLEFT", nav, "BOTTOMLEFT", 12, 40)
   preview:SetScript("OnClick", function()
     ns.SetPreview(not ns.IsPreviewing())
     ns.RefreshOptions()
@@ -1278,8 +1173,8 @@ function ns.BuildOptions()
     "Shows every reminder that is switched on, in its row, whether or not it is missing, so you can see "
       .. "the layout. Drag the blue strip above a row to move it. Ends when you close this window.")
   gui.preview = preview
-  local lock = button(nav, "Unlock rows", NAV_W - 32, 24)
-  lock:SetPoint("BOTTOMLEFT", nav, "BOTTOMLEFT", 16, 18)
+  local lock = button(nav, "Unlock rows", NAV_W - 30, 24)
+  lock:SetPoint("BOTTOMLEFT", nav, "BOTTOMLEFT", 12, 10)
   lock:SetScript("OnClick", function()
     ns.SetLocked(not DB().locked)
     ns.RefreshOptions()
@@ -1288,40 +1183,19 @@ function ns.BuildOptions()
     .. "closes. Lock them again when you are done.")
   gui.lock = lock
 
-  -- Close button
-  local close = CreateFrame("Button", nil, gui)
-  close:SetSize(24, 24)
-  close:SetPoint("TOPRIGHT", gui, "TOPRIGHT", -8, -8)
-  local cx = label(close, "x", "GameFontHighlightLarge")
-  cx:SetPoint("CENTER", 0, 1)
-  cx:SetTextColor(C.dim[1], C.dim[2], C.dim[3])
-  local chl = close:CreateTexture(nil, "HIGHLIGHT")
-  chl:SetAllPoints()
-  chl:SetColorTexture(0.9, 0.25, 0.25, 0.5)
-  close:SetScript("OnClick", function() gui:Hide() end)
-
-  -- Page heading (the selected section's name)
-  local heading = label(gui, "", "GameFontHighlightLarge")
-  heading:SetPoint("TOPLEFT", gui, "TOPLEFT", NAV_W + PAD, -18)
-  topSyncs[#topSyncs + 1] = function() heading:SetText(names[current][1]) end
-  local hline = gui:CreateTexture(nil, "ARTWORK")
-  paint(hline, C.border)
-  hline:SetHeight(1)
-  hline:SetPoint("TOPLEFT", gui, "TOPLEFT", NAV_W + PAD, -46)
-  hline:SetPoint("RIGHT", gui, "RIGHT", -PAD, 0)
-
   -- Pages scroll when they are taller than the window (the Edit categories
   -- page has its own scrolling list instead).
-  local viewW, viewH = W - NAV_W - PAD * 2, H - 66 - 58
+  local viewW, viewH = W - NAV_W - PAD * 2, H - PAGE_TOP - 58
   for i = 1, #names do
     local scrolls = builders[i] ~= BuildEditPage
-    local holder = CreateFrame(scrolls and "ScrollFrame" or "Frame", nil, gui)
-    holder:SetPoint("TOPLEFT", gui, "TOPLEFT", NAV_W + PAD, -66)
-    holder:SetSize(viewW, viewH)
+    local holder = CreateFrame(scrolls and "ScrollFrame" or "Frame", nil, gui,
+      scrolls and "UIPanelScrollFrameTemplate" or nil)
+    holder:SetPoint("TOPLEFT", gui, "TOPLEFT", NAV_W + PAD, -PAGE_TOP)
+    holder:SetSize(scrolls and viewW - BAR or viewW, viewH)
     local p = holder
     if scrolls then
       p = CreateFrame("Frame", nil, holder)
-      p:SetSize(viewW - 14, viewH)
+      p:SetSize(viewW - BAR - 6, viewH)
       holder:SetScrollChild(p)
     end
     holder:Hide()
@@ -1331,27 +1205,8 @@ function ns.BuildOptions()
     local h = builders[i](p)
     syncs = topSyncs
     if scrolls then
-      h = math.max(h or viewH, viewH)
-      p:SetHeight(h)
-      local maxScroll = h - viewH
-      local thumb = holder:CreateTexture(nil, "OVERLAY")
-      thumb:SetWidth(4)
-      thumb:SetColorTexture(1, 1, 1, 0.22)
-      local thumbH = math.max(40, viewH * viewH / h)
-      thumb:SetHeight(thumbH)
-      local function place()
-        thumb:SetShown(maxScroll > 0)
-        if maxScroll <= 0 then return end
-        thumb:ClearAllPoints()
-        thumb:SetPoint("TOPRIGHT", holder, "TOPRIGHT", 0, -(viewH - thumbH) * holder:GetVerticalScroll() / maxScroll)
-      end
-      holder:EnableMouseWheel(true)
-      holder:SetScript("OnMouseWheel", function(self, delta)
-        ClosePopup()
-        self:SetVerticalScroll(math.min(maxScroll, math.max(0, self:GetVerticalScroll() - delta * 60)))
-        place()
-      end)
-      place()
+      p:SetHeight(math.max(h or viewH, viewH))
+      holder:HookScript("OnVerticalScroll", CloseEditor)
     end
   end
 
@@ -1362,7 +1217,7 @@ function ns.BuildOptions()
   legend:SetPoint("BOTTOMLEFT", gui, "BOTTOMLEFT", NAV_W + PAD, 14)
   legend:SetPoint("RIGHT", gui, "RIGHT", -PAD, 0)
   local legendLine = gui:CreateTexture(nil, "ARTWORK")
-  paint(legendLine, C.border)
+  paint(legendLine, C.line)
   legendLine:SetHeight(1)
   legendLine:SetPoint("BOTTOMLEFT", gui, "BOTTOMLEFT", NAV_W + PAD, 50)
   legendLine:SetPoint("RIGHT", gui, "RIGHT", -PAD, 0)
