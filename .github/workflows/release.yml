@@ -8,7 +8,13 @@ on:
       - "v*"
 
 jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+    permissions:
+      contents: read
+
   release:
+    needs: check # a failing check stops the upload
     runs-on: ubuntu-latest
     permissions:
       contents: write

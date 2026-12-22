@@ -1,0 +1,27 @@
+name: Check
+
+# Runs luacheck (typos, accidental globals) and the tests in tests/ on every
+# push and pull request. release.yml runs it too, before anything is uploaded.
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Lua 5.1 and luacheck
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq lua5.1 lua-check
+      - name: luacheck
+        run: luacheck .
+      - name: Tests
+        if: ${{ !cancelled() }}
+        run: sh tests/run.sh lua5.1
