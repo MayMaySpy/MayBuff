@@ -11,10 +11,13 @@ Made for **WoW: Forever**.
 ## What it reminds you of
 
 **Raid buffs** your class can cast: Power Word: Fortitude, Mark of the Wild,
-Arcane Intellect, Divine Spirit, Shadow Protection and Battle Shout. In a group
+Thorns, Arcane Intellect, Divine Spirit, Shadow Protection and Battle Shout. In a group
 the icon shows how many groupmates in range have it (12/15, or just the
 number missing if you prefer), and a click buffs the first one without it (with the group version once three or more are missing and
 you carry the reagent).
+
+**Thorns** is for tanks only: groupmates with the tank role, and a raid's main
+tanks. Alone, or while nobody is set as tank, it never shows.
 
 Optionally it also shows buffs a groupmate's class could give you, as grey
 icons. Click one and MayBuff asks your party or raid in chat, naming every such
@@ -53,12 +56,13 @@ Each section can be limited to the open world, dungeons and raids.
 sections, the Enabled switch, and the Preview and Lock buttons:
 
 - **Raid Buffs** and **Consumables**: switch each reminder on or off and pick
-  the row it shows in. Hover a reminder to see when it shows and what a click
-  does.
+  its icon row. Hover a reminder to see when it shows and what a click does.
+  Raid Buffs lists your own class's buffs first, then what groupmates can give
+  you. While a section shows nothing because of where you are, it says so.
 - **Rows & order**: pick a row to change its icon size, spacing, grow
   direction, names under the icons, icons per line (after that many the row
   wraps onto a new line, going down or up), glow (marching ants, soft pulse or thin
-  border, in a colour you choose) and warning time: how many minutes before a
+  border, in a colour you choose) and "Remind me early": how many minutes before a
   buff, flask, elixir, drink or weapon oil runs out its icon shows again, with
   the time left on it. Add up to 6 rows or remove any of them. Each row
   shows its icons in order: click one, then move it left or right.

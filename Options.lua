@@ -350,6 +350,11 @@ end
 local DESC = {
   raid = "Shows while you, or someone in range, is missing it and your class can cast it. "
     .. "Click the icon to cast it on them.",
+  others = "Shows as a grey icon while you are missing it and someone in your group can cast it. Click the icon to "
+    .. "ask for it in chat.",
+  ["raid:thorns"] = "Shows while a tank in range is missing Thorns. Click the icon to cast it on them. Tanks are "
+    .. "groupmates with the tank role, and a raid's main tanks. It never shows while you are alone or while nobody "
+    .. "is set as tank.",
   ["cons:food"] = "Shows while you have no Well Fed buff (or, if set, shortly before it runs out). "
     .. "Click the icon to eat the best Well Fed food in your bags. To always eat a certain food first, "
     .. "add it under Edit categories, Well Fed foods.",
@@ -405,7 +410,8 @@ local function top(c) return c.hint and -60 or -46 end
 local ROW_W = 84 -- the "Row n" dropdown
 
 -- One reminder: tick box, icon, name; optionally a "use" dropdown; its row.
-local function reminderLine(parent, r, x, y, rowX, use)
+-- usable (optional): a function; while it says no, the line is greyed out.
+local function reminderLine(parent, r, x, y, rowX, use, usable)
   local cb = check(parent, "", x, y, function() return r.on() end, function(v) r.set(v) end)
   local icon = parent:CreateTexture(nil, "ARTWORK")
   icon:SetSize(22, 22)
@@ -415,9 +421,10 @@ local function reminderLine(parent, r, x, y, rowX, use)
   cb.text:SetPoint("LEFT", icon, "RIGHT", 8, 0)
   local name = r.label
   if r.talent then name = name .. " |cff999999(talent)|r" end
+  if r.tank then name = name .. " |cff999999(tanks only)|r" end
   cb.text:SetText(name)
   cb:SetHitRectInsets(0, -(cb.text:GetStringWidth() + 36), 0, 0)
-  tooltip(cb, r.label, DESC[r.key] or DESC[r.section])
+  tooltip(cb, r.label, usable and DESC.others or DESC[r.key] or DESC[r.section])
   syncs[#syncs + 1] = function() icon:SetTexture(r.icon() or 134400) end
   if use then
     local d = dropdown(parent, use.width, rowX - 12 - use.width, y, use.choices, use.get, use.set)
@@ -429,8 +436,18 @@ local function reminderLine(parent, r, x, y, rowX, use)
       syncs[#syncs + 1] = function() e:SetShown(use.get() == "order") end
     end
   end
-  dropdown(parent, ROW_W, rowX, y, RowChoices,
+  local rows = dropdown(parent, ROW_W, rowX, y, RowChoices,
     function() return ns.RowOf(r.key) end, function(v) ns.SetRowOf(r.key, v) end)
+  if usable then
+    syncs[#syncs + 1] = function()
+      local on = usable() and true or false
+      local c = on and C.text or C.dim
+      cb:SetEnabled(on)
+      rows:SetEnabled(on)
+      icon:SetDesaturated(not on)
+      cb.text:SetTextColor(c[1], c[2], c[3])
+    end
+  end
   return cb
 end
 
@@ -451,24 +468,39 @@ local function whereRow(parent, x, y, where)
   end
 end
 
--- Small grey column heading ("Row") above the row dropdowns of a card.
+-- Small grey column heading above the row dropdowns of a card.
 local function rowHead(c, rowX, text)
-  local h = grey(label(c, text or "Shows in"))
+  local h = grey(label(c, text or "Icon row"))
   h:SetPoint("TOPLEFT", c, "TOPLEFT", rowX + 2, -15)
 end
 
 -- A section's on/off and where, as the first card of a page.
-local function sectionCard(page, title, hint, onText, get, set, where)
+-- section: "raid" or "cons".
+local function sectionCard(page, section, title, hint, onText)
+  local function get() return DB()[section].enabled end
+  local function set(v) DB()[section].enabled = v end
+  local function where() return DB()[section].where end
   local c = card(page, 0, 0, title, hint)
   local y = top(c)
   check(c, onText, IN, y, get, set)
+  -- Says why nothing shows, so a quiet section does not look broken.
+  local why = label(c, "")
+  why:SetPoint("TOPLEFT", c, "TOPLEFT", IN + 220, y - 5)
+  why:SetPoint("RIGHT", c, "RIGHT", -IN, 0)
+  why:SetTextColor(1, 0.6, 0.15)
+  syncs[#syncs + 1] = function()
+    local reason = ns.HiddenWhy(section)
+    why:SetText(reason and "Hidden right now: " .. reason .. "." or "")
+  end
   whereRow(c, IN, y - LH, where)
   check(c, "In the open world, only in capital cities", IN, y - 2 * LH,
     function() return where().citiesOnly end, function(v) where().citiesOnly = v end,
     "Capital cities only",
     "On: in the open world these reminders only show in Stormwind, Ironforge, Darnassus, Orgrimmar, "
       .. "Thunder Bluff and Undercity, where you buff up before heading out. Dungeons and raids are not affected.")
-  c:SetHeight(-(y - 2 * LH) + LH + 6)
+  local early = grey(label(c, "Want a reminder before something runs out? Set \"Remind me early\" under Rows & order."))
+  early:SetPoint("TOPLEFT", c, "TOPLEFT", IN, y - 3 * LH - 2)
+  c:SetHeight(-(y - 3 * LH) + 24)
   return c
 end
 
@@ -479,26 +511,51 @@ end
 local function BuildRaidPage(page)
   local width = page:GetWidth()
   local rowX = width - IN - ROW_W
-  local c1 = sectionCard(page, "Raid buffs",
+  local c1 = sectionCard(page, "raid", "Raid buffs",
     "Reminders for the buffs your own class can cast. Clicking an icon casts it.",
-    "Show raid buff reminders",
-    function() return DB().raid.enabled end, function(v) DB().raid.enabled = v end,
-    function() return DB().raid.where end)
+    "Show raid buff reminders")
   local y = -c1:GetHeight() - GAP
 
-  local n = 0
-  for _, r in ipairs(ns.REMINDERS) do if r.section == "raid" then n = n + 1 end end
-  local c2 = card(page, y, 0, "Buffs")
-  rowHead(c2, rowX)
-  local ly = top(c2)
+  -- Your own class's buffs, then the ones only groupmates can give you. A
+  -- buff that can never show for this character is left out.
+  local own, others = {}, {}
   for _, r in ipairs(ns.REMINDERS) do
     if r.section == "raid" then
-      reminderLine(c2, r, IN, ly, rowX)
-      ly = ly - LH
+      if ns.IsOwn(r) then own[#own + 1] = r elseif ns.CanGet(r) then others[#others + 1] = r end
     end
+  end
+
+  local c2 = card(page, y, 0, "Your buffs")
+  local ly = top(c2)
+  if #own > 0 then
+    rowHead(c2, rowX)
+  else
+    grey(label(c2, "Your class has no raid buff to cast.")):SetPoint("TOPLEFT", c2, "TOPLEFT", IN, ly - 5)
+    ly = ly - LH
+  end
+  for _, r in ipairs(own) do
+    reminderLine(c2, r, IN, ly, rowX)
+    ly = ly - LH
   end
   c2:SetHeight(-ly + 10)
   y = y - c2:GetHeight() - GAP
+
+  local c4 = card(page, y, 0, "From groupmates")
+  rowHead(c4, rowX)
+  ly = top(c4)
+  local function fromOthers() return DB().raid.fromOthers end
+  check(c4, "Show buffs a groupmate can give me (click one to ask in chat)", IN, ly,
+    fromOthers, function(v) DB().raid.fromOthers = v end,
+    "Buffs from groupmates",
+    "Shows a grey icon for a buff you are missing that a class in your group can cast. Clicking it asks "
+      .. "your party or raid for your missing buffs in chat (at most every 15 seconds).")
+  ly = ly - LH
+  for _, r in ipairs(others) do
+    reminderLine(c4, r, IN + 20, ly, rowX, nil, fromOthers)
+    ly = ly - LH
+  end
+  c4:SetHeight(-ly + 10)
+  y = y - c4:GetHeight() - GAP
 
   local c3 = card(page, y, 0, "In a group")
   ly = top(c3)
@@ -511,12 +568,6 @@ local function BuildRaidPage(page)
   dropdown(c3, 230, IN + 210, ly - LH,
     { { "have", "Buffed / total (12/15)" }, { "missing", "Missing only (3)" } },
     function() return DB().raid.countStyle end, function(v) DB().raid.countStyle = v end)
-  ly = ly - LH
-  check(c3, "Show buffs a groupmate can give me (click one to ask in chat)", IN, ly - LH,
-    function() return DB().raid.fromOthers end, function(v) DB().raid.fromOthers = v end,
-    "Buffs from groupmates",
-    "Shows a grey icon for a buff you are missing that a class in your group can cast. Clicking it asks "
-      .. "your party or raid for your missing buffs in chat (at most every 15 seconds).")
   c3:SetHeight(-(ly - LH) + LH + 6)
   y = y - c3:GetHeight()
   return -y
@@ -555,11 +606,9 @@ local USE_W = 200
 local function BuildConsPage(page)
   local width = page:GetWidth()
   local rowX = width - IN - ROW_W
-  local c1 = sectionCard(page, "Consumables",
+  local c1 = sectionCard(page, "cons", "Consumables",
     "Food, flasks, drinks, elixirs and weapon oils. Clicking an icon uses the item for you.",
-    "Show consumable reminders",
-    function() return DB().cons.enabled end, function(v) DB().cons.enabled = v end,
-    function() return DB().cons.where end)
+    "Show consumable reminders")
   local y = -c1:GetHeight() - GAP
 
   -- Food and drink
@@ -679,7 +728,7 @@ local function BuildRowsPage(page)
   tooltip(del, "Remove row", "Its reminders go back to their usual row; the rows after it move up.")
   ly = top(c2)
   local x2 = math.floor(width / 2) + 8
-  local labelW = 120
+  local labelW, labelR = 120, 150
   local function name(text, x, yy)
     local fs = label(c2, text)
     fs:SetPoint("TOPLEFT", c2, "TOPLEFT", x, yy - 5)
@@ -703,13 +752,13 @@ local function BuildRowsPage(page)
   tooltip(perPlus, "Icons per line", "After this many icons the row starts a new line. "
     .. "\"All\" keeps every icon on one line.")
   -- right column
-  stepper(c2, "Warn (minutes)", x2, ly, 0, 60, 1,
-    function() return Row() and Row().warn or 0 end, function(v) Row().warn = v end, labelW)
+  stepper(c2, "Remind me early (minutes)", x2, ly, 0, 60, 1,
+    function() return Row() and Row().warn or 0 end, function(v) Row().warn = v end, labelR)
   local wh = grey(label(c2, "Shows a buff again this long before it runs out. 0: only once it is gone."))
   wh:SetPoint("TOPLEFT", c2, "TOPLEFT", x2, ly - 28)
   wh:SetPoint("RIGHT", c2, "RIGHT", -IN, 0)
   name("Glow", x2, ly - LH * 2)
-  dropdown(c2, 130, x2 + labelW, ly - LH * 2, ns.GLOW_STYLES,
+  dropdown(c2, 130, x2 + labelR, ly - LH * 2, ns.GLOW_STYLES,
     function() return Row() and Row().glowStyle or "none" end, function(v) Row().glowStyle = v end)
   name("Glow colour", x2, ly - LH * 3)
   local colours = {}
@@ -717,10 +766,10 @@ local function BuildRowsPage(page)
     colours[#colours + 1] = { g[1], string.format("|cff%02x%02x%02x%s|r",
       math.floor(g[3] * 255 + 0.5), math.floor(g[4] * 255 + 0.5), math.floor(g[5] * 255 + 0.5), g[2]) }
   end
-  local colourDrop = dropdown(c2, 130, x2 + labelW, ly - LH * 3, colours,
+  local colourDrop = dropdown(c2, 130, x2 + labelR, ly - LH * 3, colours,
     function() return Row() and Row().glowColor or "gold" end, function(v) Row().glowColor = v end)
   name("New lines go", x2, ly - LH * 4)
-  local dirDrop = dropdown(c2, 130, x2 + labelW, ly - LH * 4, { { "DOWN", "Down" }, { "UP", "Up" } },
+  local dirDrop = dropdown(c2, 130, x2 + labelR, ly - LH * 4, { { "DOWN", "Down" }, { "UP", "Up" } },
     function() return Row() and Row().lineDir or "DOWN" end, function(v) Row().lineDir = v end)
   c2:SetHeight(-(ly - LH * 4) + LH + 8)
   syncs[#syncs + 1] = function()
@@ -1117,10 +1166,13 @@ function ns.BuildOptions()
     CloseEditor()
     if ns.IsPreviewing() then ns.SetPreview(false) end
   end)
-  -- Item names arrive from the server: show them when they do (one refresh
-  -- for a burst of them).
+  -- Item names arrive from the server, and going elsewhere can hide a section:
+  -- show both when they happen (one refresh for a burst).
   local namesPending = false
-  pcall(gui.RegisterEvent, gui, "GET_ITEM_INFO_RECEIVED")
+  for _, event in ipairs({ "GET_ITEM_INFO_RECEIVED", "ZONE_CHANGED_NEW_AREA", "PLAYER_ENTERING_WORLD",
+    "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" }) do
+    pcall(gui.RegisterEvent, gui, event)
+  end
   gui:SetScript("OnEvent", function()
     if namesPending or not gui:IsShown() then return end
     namesPending = true

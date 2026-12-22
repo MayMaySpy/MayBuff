@@ -23,7 +23,8 @@ local DEFAULTS = {
   cats = {},          -- the user's changes to the item categories (ns.CatEntries)
   raid = {
     enabled = true,
-    buffs = { fort = true, motw = true, ai = true, spirit = true, shadowprot = false, bshout = true },
+    buffs = { fort = true, motw = true, thorns = true, ai = true, spirit = true, shadowprot = false,
+      bshout = true },
     checkGroup = true,   -- count groupmates in range, not just yourself
     countStyle = "have", -- in a group: "have" shows buffed/total (12/15), "missing" how many lack it
     fromOthers = false,  -- remind me of buffs a groupmate of that class can give
@@ -209,11 +210,25 @@ local function InCapital()
   return zone ~= nil and D.CAPITAL_ZONES[zone] == true
 end
 
-local function WhereOK(where)
+-- Why a section's reminders are not wanted where you are, or nil when they are.
+local function WhereNot(where)
   local kind = InstanceKind()
-  if kind == "pvp" or where[kind] ~= true then return false end
-  if kind == "world" and where.citiesOnly then return InCapital() end
-  return true
+  if kind == "pvp" then return "you're in a battleground or arena" end
+  if where[kind] ~= true then
+    return kind == "world" and "you're in the open world" or "you're in a " .. kind
+  end
+  if kind == "world" and where.citiesOnly and not InCapital() then return "you're not in a capital city" end
+end
+
+local function WhereOK(where) return WhereNot(where) == nil end
+
+-- For the settings window: why a switched-on section ("raid" or "cons") shows
+-- nothing right now, or nil.
+function ns.HiddenWhy(section)
+  if not DB[section].enabled then return nil end
+  if not DB.enabled then return "MayBuff is switched off" end
+  if InCombatLockdown() then return "you're in combat" end
+  return WhereNot(DB[section].where)
 end
 
 ---------------------------------------------------------------------------
@@ -239,6 +254,25 @@ local function MySubgroup()
       return select(3, GetRaidRosterInfo(i))
     end
   end
+end
+
+-- Has the tank role, or is one of the raid's main tanks. A role the game
+-- keeps from us counts as no tank.
+local function IsTank(unit)
+  if UnitGroupRolesAssigned then
+    local ok, role = pcall(UnitGroupRolesAssigned, unit)
+    if ok and not secret(role) and role == "TANK" then return true end
+  end
+  if GetPartyAssignment and IsInRaid() then
+    local ok, main = pcall(GetPartyAssignment, "MAINTANK", unit)
+    if ok and not secret(main) and main then return true end
+  end
+  return false
+end
+
+-- Whether a buff is meant for this unit: its class, and tanks only for some.
+local function Wants(b, unit)
+  return Serves(b, select(2, UnitClass(unit))) and (not b.tank or IsTank(unit))
 end
 
 -- In range for the buff: the spell's own range when the game tells us, else
@@ -289,7 +323,7 @@ local function Coverage(b, rangeSpell, key)
   for i, u in ipairs(GroupUnits()) do
     local ok = Buffable(u)
     if ok and sub then ok = select(3, GetRaidRosterInfo(i)) == sub end
-    if ok and Serves(b, select(2, UnitClass(u))) and InRange(u, rangeSpell) then
+    if ok and Wants(b, u) and InRange(u, rangeSpell) then
       local on = BuffOn(u, b)
       if on and Expiring(on, key) then on = false end -- running out: counts as missing
       if on ~= nil then
@@ -331,14 +365,14 @@ function ns.DebugGroup()
       for _, u in ipairs(GroupUnits()) do
         n = n + 1
         if not Buffable(u) then gone = gone + 1
-        elseif not Serves(b, select(2, UnitClass(u))) then notYou = notYou + 1
+        elseif not Wants(b, u) then notYou = notYou + 1
         elseif not InRange(u, single or group) then far = far + 1
         else
           local on = BuffOn(u, b)
           if on then has = has + 1 elseif on == false then lacks = lacks + 1 else unknown = unknown + 1 end
         end
       end
-      print(string.format("  %s: %d units; offline/dead %d, wrong class %d, out of range %d; "
+      print(string.format("  %s: %d units; offline/dead %d, not for them %d, out of range %d; "
         .. "have %d, missing %d, can't tell %d", b.label, n, gone, notYou, far, has, lacks, unknown))
     end
   end
@@ -361,7 +395,7 @@ local function CollectRaid(out)
         local have, total, first
         if grouped and rb.checkGroup then
           have, total, first = Coverage(b, single or group, key)
-        elseif Serves(b, myClass) then
+        elseif Wants(b, "player") then
           local on = BuffOn("player", b)
           left = Expiring(on, key)
           if left then on = false end
@@ -392,7 +426,7 @@ local function CollectRaid(out)
             }
           end
         end
-      elseif others and others[b.class] and not b.talent and Serves(b, myClass)
+      elseif others and others[b.class] and not b.talent and Wants(b, "player")
           and (function()
             local on = BuffOn("player", b)
             left = Expiring(on, key)
@@ -1024,7 +1058,7 @@ function ns.SetRowOf(key, r) DB.assign[key] = r end
 -- the short label under its icon, a preview icon, and where it is switched
 -- on (on/set read and write the saved settings).
 local RAID_NAMES = {
-  fort = "Power Word: Fortitude", motw = "Mark of the Wild", ai = "Arcane Intellect",
+  fort = "Power Word: Fortitude", motw = "Mark of the Wild", thorns = "Thorns", ai = "Arcane Intellect",
   spirit = "Divine Spirit", shadowprot = "Shadow Protection", bshout = "Battle Shout",
 }
 ns.RAID_NAMES = RAID_NAMES
@@ -1033,7 +1067,7 @@ local function AddReminder(r) REMINDERS[#REMINDERS + 1] = r end
 for _, b in ipairs(D.RAID_BUFFS) do
   local k = b.key
   AddReminder({ key = "raid:" .. k, label = RAID_NAMES[k] or k, short = b.label, section = "raid",
-    talent = b.talent, class = b.class,
+    talent = b.talent, tank = b.tank, class = b.class, serves = b.serves,
     icon = function() return SpellIcon(b.single[1]) end,
     on = function() return DB.raid.buffs[k] == true end,
     set = function(v) DB.raid.buffs[k] = v end })
@@ -1068,12 +1102,21 @@ for _, r in ipairs(REMINDERS) do BY_KEY[r.key] = r end
 ns.REMINDERS = REMINDERS
 function ns.LabelOf(key) return BY_KEY[key] and BY_KEY[key].label or key end
 
--- Whether a reminder is switched on, its section included (elixirs also
--- need "Elixirs and scrolls").
+-- A raid buff of your own class, and one a groupmate of another class can give
+-- you (a talent is left out: that groupmate may not have it).
+function ns.IsOwn(r) return r.class == select(2, UnitClass("player")) end
+function ns.CanGet(r)
+  return not ns.IsOwn(r) and not r.talent and Serves(r, select(2, UnitClass("player")))
+end
+
+-- Whether a reminder is switched on and can show for this character, its
+-- section included (elixirs also need "Elixirs and scrolls").
 function ns.IsOn(key)
   local r = BY_KEY[key]
   if not r or not r.on() then return false end
-  if r.section == "raid" then return DB.raid.enabled end
+  if r.section == "raid" then
+    return DB.raid.enabled and (ns.IsOwn(r) or (DB.raid.fromOthers and ns.CanGet(r)))
+  end
   if r.section == "stat" then return DB.cons.enabled and DB.cons.elixirs end
   return DB.cons.enabled
 end
@@ -1138,7 +1181,7 @@ local function CollectPreview(out)
         note = "Preview of the " .. r.label .. " reminder.",
         -- a sample group count, as it shows in a group
         count = r.key:find("^raid:") and DB.raid.checkGroup
-          and (DB.raid.countStyle == "missing" and 3 or "12/15") or nil,
+          and (DB.raid.countStyle == "missing" and (r.tank and 1 or 3) or r.tank and "1/2" or "12/15") or nil,
       }
     end
   end
@@ -1678,6 +1721,7 @@ reg("PLAYER_ENTERING_WORLD")
 reg("PLAYER_REGEN_ENABLED")
 reg("PLAYER_REGEN_DISABLED")
 reg("GROUP_ROSTER_UPDATE")
+reg("PLAYER_ROLES_ASSIGNED")
 reg("UNIT_AURA")
 reg("BAG_UPDATE_DELAYED")
 reg("GET_ITEM_INFO_RECEIVED")

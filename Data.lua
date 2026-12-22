@@ -21,6 +21,7 @@ local MELEE = { WARRIOR = true, ROGUE = true, HUNTER = true, PALADIN = true, SHA
 --   serves  classes that benefit (nil = everyone)
 --   self    cast on yourself only (shouts)
 --   party   reaches only your own party, also in a raid
+--   tank    only for tanks: the tank role, or a raid's main tank
 --   talent  a talent: a groupmate of the class may not have it
 ---------------------------------------------------------------------------
 D.RAID_BUFFS = {
@@ -30,6 +31,9 @@ D.RAID_BUFFS = {
   { key = "motw", class = "DRUID", label = "Mark",
     names = { 1126, 21849 },
     single = { 1126, 5232, 6756, 5234, 8907, 9884, 9885 }, group = { 21849, 21850 } },
+  { key = "thorns", class = "DRUID", label = "Thorns", tank = true,
+    names = { 467 },
+    single = { 467, 782, 1075, 8914, 9756, 9910 }, group = {} },
   { key = "ai", class = "MAGE", label = "Int",
     names = { 1459, 23028 },
     single = { 1459, 1460, 1461, 10156, 10157 }, group = { 23028 }, serves = MANA },

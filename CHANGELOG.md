@@ -1,9 +1,16 @@
 # Changelog
 
-## 0.1.4 (unreleased)
+## 0.1.4 (2026-12-22)
 
+- New raid buff: Thorns, for druids. It only looks at tanks (the tank role, or
+  a raid's main tanks) and never shows while nobody is set as tank.
 - The settings window now uses the game's own look: window, buttons, tick
   boxes, menus and scroll bar.
+- Raid Buffs lists your own class's buffs first and what groupmates can give you
+  below. Buffs that can never show for your class are no longer listed or
+  previewed.
+- A section that is hidden because of where you are now says so.
+- Clearer names: "Icon row" (was "Shows in") and "Remind me early" (was "Warn").
 - "My order" has an Edit button next to it that opens the list.
 - MayBuff has its own icon in the addon list.
 
