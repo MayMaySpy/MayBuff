@@ -82,6 +82,7 @@ function M:SetChecked(v) self.checked=v and true or false end function M:GetChec
 function M:HasFocus() return false end function M:ClearFocus() end function M:Click() fire(self,"OnClick","LeftButton") end
 function M:IsMouseOver() return false end function M:GetFrameLevel() return 1 end
 function M:RegisterEvent(e) self.ev=self.ev or {} self.ev[e]=true end M.RegisterUnitEvent=M.RegisterEvent
+function M:UnregisterEvent(e) if self.ev then self.ev[e]=nil end end
 function M:SetScrollChild(c) self.child=c if #c.pts==0 then c.pts={{"TOPLEFT",self,"TOPLEFT",0,0}} end end
 function M:GetVerticalScroll() return 0 end function M:SetVerticalScroll() end
 function M:GetCenter() local a,b,c,d=rect(self) return (a+c)/2,900-(b+d)/2 end function M:GetEffectiveScale() return 1 end
@@ -102,7 +103,7 @@ tostringall=function(...) local t={...} for i=1,select("#",...) do t[i]=tostring
 CopyTable=function(t) local c={} for k,v in pairs(t) do c[k]=type(v)=="table" and CopyTable(v) or v end return c end
 SlashCmdList={} GetTime=function() return U.now end
 InCombatLockdown=function() return U.combat==true end IsShiftKeyDown=function() return U.shift==true end
-C_Timer={After=function(d,f) timers[#timers+1]={t=U.now+d,f=f} end,NewTicker=function() end}
+C_Timer={After=function(d,f) timers[#timers+1]={t=U.now+d,f=f} end,NewTicker=function(_,f) U.tick=f end} -- a test runs the ticker itself: U.tick()
 Settings={RegisterCanvasLayoutCategory=function() return {} end,RegisterAddOnCategory=function() end}
 U.chat={} print=function(...) U.chat[#U.chat+1]=strjoin(" ",tostringall(...)) end
 

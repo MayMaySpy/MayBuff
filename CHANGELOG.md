@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.5 (2026-12-23)
+
+- Uses much less CPU: MayBuff only looks again when something changes that can
+  affect a reminder, at most twice a second, and only reads what changed.
+  Loot it has no use for is ignored, and it does nothing in combat.
+- Fixed: item or spell data the game could not load was asked for over and over.
+- `/maybuff perf` prints how often MayBuff looked since the last time you typed
+  it, why, and how long it took.
+
 ## 0.1.4 (2026-12-22)
 
 - New raid buff: Thorns, for druids. It only looks at tanks (the tank role, or

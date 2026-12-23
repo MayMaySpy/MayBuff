@@ -25,6 +25,6 @@ read_globals = {
   "LE_PARTY_CATEGORY_INSTANCE", "NUM_BAG_SLOTS", "RegisterStateDriver", "SendChatMessage",
   "Settings", "SettingsPanel", "UIParent", "UISpecialFrames", "UnitClass", "UnitExists", "UnitGroupRolesAssigned",
   "UnitInRange", "UnitIsConnected", "UnitIsDeadOrGhost", "UnitIsPlayer", "UnitIsUnit",
-  "UnitIsVisible", "UnitOnTaxi", "UnregisterStateDriver", "hooksecurefunc", "issecretvalue",
+  "UnitIsVisible", "UnitOnTaxi", "UnregisterStateDriver", "debugprofilestop", "hooksecurefunc", "issecretvalue",
   "strtrim", "tinsert", "wipe",
 }

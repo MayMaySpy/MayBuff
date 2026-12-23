@@ -92,10 +92,18 @@ local function Known(id)
 end
 
 -- The highest known spell of a list ordered lowest rank first.
+-- Kept until the next full look (StartWatch).
+local highest = {}
 local function Highest(list)
-  for i = #list, 1, -1 do
-    if Known(list[i]) then return list[i] end
+  local best = highest[list]
+  if best == nil then
+    best = false
+    for i = #list, 1, -1 do
+      if Known(list[i]) then best = list[i] break end
+    end
+    highest[list] = best
   end
+  return best or nil
 end
 
 local function SpellUsable(id)
@@ -106,9 +114,15 @@ local function SpellUsable(id)
   return usable or noMana
 end
 
+local counts = {} -- item ID -> how many you carry, kept until the bags change
 local function ItemCount(id)
-  local f = (C_Item and C_Item.GetItemCount) or GetItemCount
-  return f and f(id) or 0
+  local n = counts[id]
+  if not n then
+    local f = (C_Item and C_Item.GetItemCount) or GetItemCount
+    n = f and f(id) or 0
+    counts[id] = n
+  end
+  return n
 end
 
 local function ItemUsable(id)
@@ -127,15 +141,97 @@ local function BestItem(list)
   end
 end
 
+-- What the reminders looked at, noted as they read it: the buffs they asked
+-- for (on you by name or spell ID, on groupmates by name) and the auras they
+-- found. A buff change that touches none of these cannot change a reminder, so
+-- it needs no new refresh (AuraMatters). The answers are kept per unit and
+-- used again until such a change; a full look (StartWatch) starts over.
+--   blind  an aura was found without an ID to know it by again
+--   ticks  something could not be read: look again every 2 seconds
+--   at     when time alone changes something (a buff starts running out)
+--   range  spell -> unit -> whether they could be given it
+local watch = { mine = {}, ids = {}, group = {}, found = {}, range = {}, blind = false, ticks = false }
+local auras = {} -- unit -> name or spell ID -> aura or false
+local lastFull = 0
+
+local function StartWatch(full)
+  watch.ticks, watch.at = false, nil
+  wipe(watch.range)
+  if not full then return end
+  lastFull = GetTime()
+  watch.blind = false
+  for _, t in ipairs({ watch.mine, watch.ids, watch.group, watch.found, auras, highest, counts }) do wipe(t) end
+end
+
+-- Asks for a look at that time.
+local function LookAt(at)
+  if not watch.at or at < watch.at then watch.at = at end
+end
+
+-- Forgets what we know about a unit's buffs. In a raid you are also one of
+-- the raid units, so then a change on you forgets everyone.
+local function ForgetAuras(unit)
+  if unit == "player" and IsInRaid() then wipe(auras) else auras[unit] = nil end
+end
+
+local function Keep(unit, key, aura)
+  auras[unit] = auras[unit] or {}
+  auras[unit][key] = aura
+  return aura
+end
+
+local function Found(aura)
+  local id = aura.auraInstanceID
+  if id == nil or secret(id) then watch.blind = true else watch.found[id] = true end
+  return aura
+end
+
+-- Whether one of a list of aura IDs is one we found.
+local function AnyFound(list)
+  if secret(list) then return true end
+  if not list then return false end
+  for _, id in ipairs(list) do
+    if watch.blind or secret(id) or watch.found[id] then return true end
+  end
+  return false
+end
+
+-- Whether a UNIT_AURA event can change a reminder. info is the game's list of
+-- what changed; without one, or when we may not read it, the answer is yes.
+local function AuraMatters(unit, info)
+  local mine = unit == "player"
+  if not next(watch.group) and not (mine and (next(watch.mine) or next(watch.ids))) then return false end
+  if info == nil or secret(info) or secret(info.isFullUpdate) or info.isFullUpdate then return true end
+  if AnyFound(info.removedAuraInstanceIDs) or AnyFound(info.updatedAuraInstanceIDs) then return true end
+  local added = info.addedAuras
+  if secret(added) then return true end
+  for _, a in ipairs(added or {}) do
+    if secret(a) or secret(a.name) or secret(a.spellId) then return true end
+    if a.name and (watch.group[a.name] or (mine and watch.mine[a.name])) then return true end
+    if mine and a.spellId and watch.ids[a.spellId] then return true end
+  end
+  return false
+end
+
 -- Aura reads: the aura's data, false while it is not up, nil while the game
 -- does not let us read it (then no reminder shows: no false alarms).
 local function AuraByName(unit, name)
-  if not name then return nil end
+  if not name then
+    watch.ticks = true
+    return nil
+  end
+  watch[unit == "player" and "mine" or "group"][name] = true
+  local kept = auras[unit] and auras[unit][name]
+  if kept ~= nil then return kept end
   if C_UnitAuras and C_UnitAuras.GetAuraDataBySpellName then
     local ok, aura = pcall(C_UnitAuras.GetAuraDataBySpellName, unit, name, "HELPFUL")
-    if not ok or secret(aura) then return nil end
-    return aura or false
+    if not ok or secret(aura) then
+      watch.ticks = true
+      return nil
+    end
+    return Keep(unit, name, aura and Found(aura) or false)
   end
+  watch.blind = true
   if AuraUtil and AuraUtil.FindAuraByName then
     local n, _, _, _, duration, expirationTime = AuraUtil.FindAuraByName(name, unit, "HELPFUL")
     if n then return { duration = duration, expirationTime = expirationTime } end
@@ -145,9 +241,15 @@ end
 
 local function PlayerAura(id)
   if C_UnitAuras and C_UnitAuras.GetPlayerAuraBySpellID then
+    watch.ids[id] = true
+    local kept = auras.player and auras.player[id]
+    if kept ~= nil then return kept end
     local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, id)
-    if not ok or secret(aura) then return nil end
-    return aura or false
+    if not ok or secret(aura) then
+      watch.ticks = true
+      return nil
+    end
+    return Keep("player", id, aura and Found(aura) or false)
   end
   return AuraByName("player", SpellName(id))
 end
@@ -172,7 +274,10 @@ local function BuffOn(unit, b)
     names = {}
     for i, id in ipairs(b.names) do
       local n = SpellName(id)
-      if not n then return nil end -- not loaded yet: ask again next time
+      if not n then -- not loaded yet: ask again next time
+        watch.ticks = true
+        return nil
+      end
       names[i] = n
     end
     famNames[b] = names
@@ -302,7 +407,13 @@ local function Expiring(aura, key)
   local exp = aura.expirationTime
   if not exp or secret(exp) or exp <= 0 then return nil end
   local left = exp - GetTime()
-  if left > 0 and left < warn then return left end
+  if left <= 0 then return nil end
+  -- When this answer changes: at the warning time, then with each minute shown
+  -- and, in the last minute, all the time.
+  local at = exp - warn
+  if left < warn then at = left > 60 and exp - (math.ceil(left / 60) - 1) * 60 or GetTime() end
+  LookAt(at)
+  if left < warn then return left end
 end
 
 local function FmtLeft(left)
@@ -315,15 +426,36 @@ local function Buffable(unit)
     and not UnitIsDeadOrGhost(unit)
 end
 
+local function CanGive(unit, spell) return Buffable(unit) and InRange(unit, spell) and true or false end
+
+-- Whether a groupmate came into range or left it (or died, went offline...)
+-- since the last refresh; no event tells us. Their buffs are read afresh.
+local function RangeChanged()
+  local changed = false
+  for spell, list in pairs(watch.range) do
+    for unit, could in pairs(list) do
+      if CanGive(unit, spell) ~= could then
+        ForgetAuras(unit)
+        changed = true
+      end
+    end
+  end
+  return changed
+end
+
 -- Groupmates in range who benefit: how many have the buff, how many in all,
 -- and the first one without it.
 local function Coverage(b, rangeSpell, key)
   local have, total, first = 0, 0, nil
   local sub = b.party and MySubgroup()
+  watch.range[rangeSpell] = watch.range[rangeSpell] or {}
   for i, u in ipairs(GroupUnits()) do
-    local ok = Buffable(u)
-    if ok and sub then ok = select(3, GetRaidRosterInfo(i)) == sub end
-    if ok and Wants(b, u) and InRange(u, rangeSpell) then
+    local ok = UnitExists(u) and (not sub or select(3, GetRaidRosterInfo(i)) == sub) and Wants(b, u)
+    if ok then
+      ok = CanGive(u, rangeSpell)
+      watch.range[rangeSpell][u] = ok
+    end
+    if ok then
       local on = BuffOn(u, b)
       if on and Expiring(on, key) then on = false end -- running out: counts as missing
       if on ~= nil then
@@ -461,20 +593,37 @@ end
 -- and counted once it arrives.
 ---------------------------------------------------------------------------
 
+-- The item lists as the reminders use them, kept until the bags, the item data
+-- or the user's changes make them out of date (ForgetLists).
+local lists = { entries = {}, buffs = {}, items = {} }
+local function ForgetLists()
+  for _, t in pairs(lists) do wipe(t) end
+end
+
+-- Item and spell data we asked the game for: "waiting" until its answer comes,
+-- then "loaded", or "failed" when it has none. Asked once, so data the game cannot
+-- give never keeps us asking.
+local askedItem, askedSpell = {}, {}
+
 local foodNames
 local isFood, foodScan, foodPending = {}, nil, false
 
 local function FoodNames()
   if foodNames then return foodNames end
-  local names = {}
+  local names, waiting = {}, false
   for _, id in ipairs(D.FOOD_SPELLS) do
     local n = SpellName(id)
-    if not n then
-      if C_Spell and C_Spell.RequestLoadSpellData then C_Spell.RequestLoadSpellData(id) end
-      return nil
+    if n then
+      names[n] = true
+    elseif not askedSpell[id] or askedSpell[id] == "waiting" then
+      if not askedSpell[id] and C_Spell and C_Spell.RequestLoadSpellData then
+        askedSpell[id] = "waiting"
+        C_Spell.RequestLoadSpellData(id)
+      end
+      waiting = true
     end
-    names[n] = true
   end
+  if waiting then return nil end
   foodNames = names
   return names
 end
@@ -490,8 +639,13 @@ local function IsWellFedFood(id)
     isFood[id] = false
     return false
   end
-  if C_Item and C_Item.IsItemDataCachedByID and not C_Item.IsItemDataCachedByID(id) then
-    if C_Item.RequestLoadItemDataByID then C_Item.RequestLoadItemDataByID(id) end
+  if askedItem[id] ~= "loaded" and C_Item and C_Item.IsItemDataCachedByID
+      and not C_Item.IsItemDataCachedByID(id) then
+    if askedItem[id] == "failed" then return nil end
+    if not askedItem[id] and C_Item.RequestLoadItemDataByID then
+      askedItem[id] = "waiting"
+      C_Item.RequestLoadItemDataByID(id)
+    end
     foodPending = true
     return nil
   end
@@ -524,6 +678,48 @@ local function BagFoods()
   end
   foodScan = list
   return list
+end
+
+-- Whether a bag change matters: the count of an item we asked about changed,
+-- or a Well Fed food came or went. Most loot is neither. Reads only the bags
+-- the game named (BAG_UPDATE), or all of them when it named none.
+local inBag, changedBags = {}, {} -- bag -> set of the item IDs last seen in it; bag -> true
+local function BagsMatter()
+  local C = C_Container
+  local numSlots = (C and C.GetContainerNumSlots) or GetContainerNumSlots
+  local itemID = (C and C.GetContainerItemID) or GetContainerItemID
+  if not numSlots or not itemID then
+    wipe(counts)
+    return true
+  end
+  local matters, all = false, next(changedBags) == nil
+  local function look(id, moved)
+    local had = counts[id]
+    if had then
+      counts[id] = nil
+      if ItemCount(id) ~= had then matters = true end
+    end
+    if moved and IsWellFedFood(id) then
+      foodScan, matters = nil, true
+      for _, t in pairs(lists) do t.foods = nil end
+    end
+  end
+  for bag = 0, type(NUM_BAG_SLOTS) == "number" and NUM_BAG_SLOTS or 4 do
+    if all or changedBags[bag] or not inBag[bag] then
+      local old, new = inBag[bag] or {}, {}
+      for slot = 1, numSlots(bag) or 0 do
+        local id = itemID(bag, slot)
+        if id then new[id] = true end
+      end
+      for id in pairs(new) do look(id, not old[id]) end
+      for id in pairs(old) do
+        if not new[id] then look(id, true) end
+      end
+      inBag[bag] = new
+    end
+  end
+  wipe(changedBags)
+  return matters
 end
 
 local CAT_LIST, CATS = {}, {}
@@ -567,6 +763,7 @@ local function EntryId(e) return e.item and ("i" .. e.item) or ("b" .. tostring(
 ns.EntryId = EntryId
 
 local function Edits(key)
+  ForgetLists() -- whoever asks is about to change them
   local ed = DB.cats[key]
   if not ed then
     ed = { add = {}, remove = {} }
@@ -611,27 +808,47 @@ function ns.CatEntries(key)
   return out
 end
 
+-- ns.CatEntries, kept. Not while it is incomplete: an added item whose buff
+-- the game has not loaded yet, or bags not fully read.
+local function Entries(key)
+  local list = lists.entries[key]
+  if list then return list end
+  list = ns.CatEntries(key)
+  if CATS[key] and CATS[key].extra and (not foodScan or foodPending) then return list end
+  if CATS[key] and CATS[key].kind == "items" then
+    for _, e in ipairs(list) do
+      if e.added and not e.buff then return list end
+    end
+  end
+  lists.entries[key] = list
+  return list
+end
+
 -- Every buff that counts for a category. A removed item's buff still counts
 -- (you only stop being offered the item); a removed food buff does not.
 local function CatBuffs(key)
+  if lists.buffs[key] then return lists.buffs[key] end
   local c, list = CATS[key], {}
   if not c then return list end
   local seen = {}
   local function add(id)
     if id and not seen[id] then seen[id] = true; list[#list + 1] = id end
   end
-  for _, e in ipairs(ns.CatEntries(key)) do add(e.buff) end
+  for _, e in ipairs(Entries(key)) do add(e.buff) end
   if c.kind == "items" then
     for _, e in ipairs(c.builtin) do add(e.buff) end
   end
+  if lists.entries[key] then lists.buffs[key] = list end
   return list
 end
 
 local function CatItems(key)
+  if lists.items[key] then return lists.items[key] end
   local list = {}
-  for _, e in ipairs(ns.CatEntries(key)) do
+  for _, e in ipairs(Entries(key)) do
     if e.item then list[#list + 1] = e.item end
   end
+  if lists.entries[key] then lists.items[key] = list end
   return list
 end
 
@@ -667,7 +884,10 @@ function ns.CatRemove(key, entry)
   ed.remove[id] = true
 end
 
-function ns.CatRestore(key) DB.cats[key] = nil end
+function ns.CatRestore(key)
+  DB.cats[key] = nil
+  ForgetLists()
+end
 
 function ns.CatChanged(key)
   local ed = DB.cats[key]
@@ -705,6 +925,7 @@ local function HandEnchant(slot)
     if slot == 17 then has, ms = hasOH, msOH end
     if secret(has) then return nil end
     local left = has and type(ms) == "number" and not secret(ms) and ms > 0 and ms / 1000 or nil
+    if left then LookAt(GetTime() + left) end
     return has and true or false, left
   end
   if slot == 16 and C_PaperDollInfo and C_PaperDollInfo.GetTemporaryEnchantmentInfo then
@@ -738,7 +959,7 @@ end
 local function OrderChoices(list)
   local t = {}
   if list == "flask" then
-    for _, e in ipairs(ns.CatEntries("flask")) do if e.item then t[#t + 1] = e.item end end
+    for _, e in ipairs(Entries("flask")) do if e.item then t[#t + 1] = e.item end end
   else
     for _, g in ipairs(D.WEAPON_ITEMS) do t[#t + 1] = g.key end
   end
@@ -792,23 +1013,29 @@ end
 -- The buff of an item category that is up: by its buff IDs, else by the
 -- names of its items' use spells (for items whose buff ID is not known, like
 -- the Hyjal flasks, or that differs). A removed built-in still counts.
+local useNames = {} -- item ID -> name of its use spell, once loaded
 local function CatAura(key)
   local a = AnyPlayerAura(CatBuffs(key))
   if a then return a end
   local c = CATS[key]
   local f = (C_Item and C_Item.GetItemSpell) or GetItemSpell
   if not c or not f then return a end
-  local items, seen = {}, {}
-  for _, e in ipairs(ns.CatEntries(key)) do items[#items + 1] = e.item end
-  for _, e in ipairs(c.builtin) do items[#items + 1] = e.item end
-  for _, id in ipairs(items) do
-    local name = id and f(id)
-    if name and not seen[name] then
-      seen[name] = true
-      local b = AuraByName("player", name)
-      if b then return b end
-      if b == nil then a = nil end -- not sure
-    end
+  local seen = {}
+  local function look(id)
+    local name = id and (useNames[id] or f(id))
+    if not name or seen[name] then return end
+    useNames[id], seen[name] = name, true
+    local b = AuraByName("player", name)
+    if b == nil then a = nil end -- not sure
+    return b
+  end
+  for _, id in ipairs(CatItems(key)) do
+    local b = look(id)
+    if b then return b end
+  end
+  for _, e in ipairs(c.builtin) do
+    local b = look(e.item)
+    if b then return b end
   end
   return a
 end
@@ -847,7 +1074,7 @@ local function CollectCons(out)
       -- The food a click eats: your own additions first, else the found food
       -- with the highest level you can eat.
       local item, best
-      for _, e in ipairs(ns.CatEntries("foods")) do
+      for _, e in ipairs(Entries("foods")) do
         if e.item and ItemCount(e.item) > 0 and ItemUsable(e.item) then
           if e.added then item = e.item break end
           local info = (C_Item and C_Item.GetItemInfo) or GetItemInfo
@@ -930,7 +1157,7 @@ local function CollectCons(out)
   -- A picked drink is checked on its own buff (Grog and Kreeg's give
   -- different stats); "any" is happy with any drink buff.
   local pickedDrink
-  for _, e in ipairs(ns.CatEntries("drink")) do
+  for _, e in ipairs(Entries("drink")) do
     if e.item == CDB.drink and e.buff then pickedDrink = e end
   end
   local drinkUp = When(c.drink and not dismissed["cons:drink"], function()
@@ -1541,10 +1768,41 @@ local function SyncBars()
   end
 end
 
-local function Refresh()
-  if not DB or not bars[1] or InCombatLockdown() then return end -- combat end refreshes
-  local lists = {}
-  for i = 1, #DB.rows do lists[i] = {} end
+-- Buff changes are only asked for on the units we look at (two to a frame,
+-- as the game allows), and not at all in a fight. OnAura is set further down.
+local OnAura
+local auraFrames, auraKind = {}, "none"
+local AURA_PAIRS = { player = { { "player" } }, party = { { "party1", "party2" }, { "party3", "party4" } }, raid = {} }
+for i = 1, 39, 2 do AURA_PAIRS.raid[#AURA_PAIRS.raid + 1] = { "raid" .. i, "raid" .. i + 1 } end
+
+local function WatchAuras(off)
+  local kind = "player"
+  if off then kind = "none" elseif next(watch.group) then kind = IsInRaid() and "raid" or "party" end
+  if kind == auraKind then return end
+  auraKind = kind
+  for name, pairsOf in pairs(AURA_PAIRS) do
+    local on = name == kind or (name == "player" and kind ~= "none")
+    for i, units2 in ipairs(pairsOf) do
+      local key = name .. i
+      local fr = auraFrames[key]
+      if on and not fr then
+        fr = CreateFrame("Frame")
+        fr:SetScript("OnEvent", function(_, _, unit, info) OnAura(unit, info) end)
+        auraFrames[key] = fr
+      end
+      if on then fr:RegisterUnitEvent("UNIT_AURA", units2[1], units2[2])
+      elseif fr then fr:UnregisterEvent("UNIT_AURA") end
+    end
+  end
+end
+
+local lastRefresh = 0
+-- keep: use again what is known to be unchanged (see watch); else read it all.
+local function Look(keep)
+  lastRefresh = GetTime()
+  StartWatch(not keep)
+  local shown = {} -- per row: its entries
+  for i = 1, #DB.rows do shown[i] = {} end
   wipe(askNames)
   if previewing or (DB.enabled and not UnitIsDeadOrGhost("player") and not UnitOnTaxi("player")) then
     local out = {}
@@ -1556,14 +1814,16 @@ local function Refresh()
     end
     for _, e in ipairs(out) do
       if e.ask then askNames[#askNames + 1] = e.ask end
-      local list = lists[ns.RowOf(e.key)]
+      local list = shown[ns.RowOf(e.key)]
       list[#list + 1] = e
     end
     ns.OrderedKeys()
-    for _, list in ipairs(lists) do table.sort(list, ByOrder) end
+    for _, list in ipairs(shown) do table.sort(list, ByOrder) end
+  elseif DB.enabled then
+    watch.ticks = true -- dead or on a flight: cheap to look, and quick to be back
   end
   for i, row in ipairs(DB.rows) do
-    local bar, list = bars[i], lists[i]
+    local bar, list = bars[i], shown[i]
     local sig = Signature(list, row)
     if sig ~= bar.sig then
       bar.sig = sig
@@ -1577,14 +1837,58 @@ local function Refresh()
     end
   end
 end
-ns.Refresh = Refresh
 
-local pending = false
-RequestRefresh = function()
+-- For /maybuff perf: how often we looked and why, and the time it took.
+local perf = { since = GetTime(), n = 0, full = 0, ms = 0, max = 0, why = {} }
+local clock = debugprofilestop or function() return 0 end
+
+local function Refresh(keep, why)
+  if not DB or not bars[1] or InCombatLockdown() then return end -- combat end refreshes
+  local start = clock()
+  Look(keep)
+  local ms = clock() - start
+  why = why or "you or combat end"
+  perf.n, perf.ms, perf.max = perf.n + 1, perf.ms + ms, math.max(perf.max, ms)
+  perf.full = perf.full + (keep and 0 or 1)
+  perf.why[why] = (perf.why[why] or 0) + 1
+  WatchAuras()
+end
+ns.Refresh = function() Refresh() end
+
+function ns.Perf()
+  print(TAG .. string.format("%d looks (%d full) in %.0f seconds, %.3f ms each, longest %.3f ms.",
+    perf.n, perf.full, GetTime() - perf.since, perf.ms / math.max(perf.n, 1), perf.max))
+  local list = {}
+  for why, n in pairs(perf.why) do list[#list + 1] = why .. " " .. n end
+  table.sort(list)
+  print(TAG .. table.concat(list, ", "))
+  perf = { since = GetTime(), n = 0, full = 0, ms = 0, max = 0, why = {} }
+end
+
+-- Game events come in bursts: the first one is answered at once, the rest
+-- together, at most every REFRESH_EVERY seconds.
+local REFRESH_EVERY = 0.5
+-- full: something other than a buff, the bags or time changed.
+local pending, pendingFull = false, false
+local function EventRefresh(why, full)
+  if InCombatLockdown() then return end -- combat end refreshes
+  pendingFull = pendingFull or full == true
   if pending then return end
   pending = true
-  C_Timer.After(0.2, function()
-    pending = false
+  C_Timer.After(math.max(0.05, REFRESH_EVERY - (GetTime() - lastRefresh)), function()
+    local keep = not pendingFull
+    pending, pendingFull = false, false
+    Refresh(keep, why)
+  end)
+end
+
+-- For what the user does (settings, hiding an icon): without that wait.
+local asked = false
+RequestRefresh = function()
+  if asked then return end
+  asked = true
+  C_Timer.After(0.05, function()
+    asked = false
     Refresh()
   end)
 end
@@ -1722,7 +2026,7 @@ reg("PLAYER_REGEN_ENABLED")
 reg("PLAYER_REGEN_DISABLED")
 reg("GROUP_ROSTER_UPDATE")
 reg("PLAYER_ROLES_ASSIGNED")
-reg("UNIT_AURA")
+reg("BAG_UPDATE")
 reg("BAG_UPDATE_DELAYED")
 reg("GET_ITEM_INFO_RECEIVED")
 reg("ITEM_DATA_LOAD_RESULT")
@@ -1738,11 +2042,39 @@ reg("PLAYER_DEAD")
 reg("PLAYER_CONTROL_GAINED")
 reg("UNIT_CONNECTION")
 
-local function GroupUnit(unit)
-  return unit == "player" or (unit and (unit:find("^party%d") or unit:find("^raid%d"))) ~= nil
+local GROUP_UNIT = { player = true }
+for i = 1, 4 do GROUP_UNIT["party" .. i] = true end
+for i = 1, 40 do GROUP_UNIT["raid" .. i] = true end
+
+-- What changes without an event is looked at every 2 seconds, and all of it
+-- again now and then, to be safe.
+local FULL_EVERY = 30
+local function Tick()
+  if InCombatLockdown() or pending then return end
+  if GetTime() - lastFull >= FULL_EVERY then EventRefresh("safety", true)
+  elseif watch.ticks then EventRefresh("unreadable")
+  elseif watch.at and GetTime() >= watch.at then EventRefresh("time")
+  elseif RangeChanged() then EventRefresh("range") end
 end
 
-f:SetScript("OnEvent", function(_, event, arg1)
+OnAura = function(unit, info)
+  if not DB or InCombatLockdown() then return end
+  if pending then
+    ForgetAuras(unit)
+  elseif AuraMatters(unit, info) then
+    ForgetAuras(unit)
+    EventRefresh("buffs")
+  end
+end
+
+-- Whether this is the answer to a question of ours; notes how it went.
+local function Answered(list, id, ok)
+  if list[id] ~= "waiting" then return false end
+  list[id] = ok == false and "failed" or "loaded"
+  return true
+end
+
+f:SetScript("OnEvent", function(_, event, arg1, arg2)
   if event == "ADDON_LOADED" then
     if arg1 ~= ADDON then return end
     MayBuffDB = Merge(MayBuffDB or {}, DEFAULTS)
@@ -1756,18 +2088,20 @@ f:SetScript("OnEvent", function(_, event, arg1)
   if event == "PLAYER_LOGIN" then
     _, myClass = UnitClass("player")
     SyncBars()
-    -- Ranges and timers change without an event; look again every 2 seconds.
-    C_Timer.NewTicker(2, function()
-      if not InCombatLockdown() then RequestRefresh() end
-    end)
-    RequestRefresh()
+    C_Timer.NewTicker(2, Tick)
+    EventRefresh("login", true)
     -- The settings window itself is built on first /maybuff.
     if ns.RegisterOptionsEntry then ns.RegisterOptionsEntry() end
   elseif event == "PLAYER_ENTERING_WORLD" then
     wipe(dismissed) -- middle-click hides last until the next loading screen
-    RequestRefresh()
+    wipe(askedItem) -- and what did not load gets another try
+    wipe(askedSpell)
+    foodScan, foodPending = nil, false
+    ForgetLists()
+    EventRefresh("loading screen", true)
   elseif event == "PLAYER_REGEN_DISABLED" then
     StopMoving() -- fires just before the lockdown starts
+    WatchAuras(true) -- a flood in a fight, and nothing we show then
     if previewing then
       previewing = false
       if ns.RefreshOptions then ns.RefreshOptions() end
@@ -1775,23 +2109,28 @@ f:SetScript("OnEvent", function(_, event, arg1)
   elseif event == "PLAYER_REGEN_ENABLED" then
     SyncBars() -- a preview that combat ended leaves its drag boxes to hide
     Refresh()
-  elseif event == "UNIT_AURA" or event == "UNIT_CONNECTION" then
-    if GroupUnit(arg1) then RequestRefresh() end
+  elseif event == "UNIT_CONNECTION" then
+    if GROUP_UNIT[arg1] then
+      ForgetAuras(arg1)
+      EventRefresh("connection")
+    end
+  elseif event == "BAG_UPDATE" then
+    if arg1 then changedBags[arg1] = true end
   elseif event == "BAG_UPDATE_DELAYED" then
-    foodScan = nil
-    RequestRefresh()
+    if BagsMatter() then EventRefresh("bags") end
   elseif event == "GET_ITEM_INFO_RECEIVED" or event == "ITEM_DATA_LOAD_RESULT"
       or event == "SPELL_DATA_LOAD_RESULT" then
-    -- Only a food scan that was waiting for item or spell data needs redoing.
-    if foodPending or not foodNames then
+    -- Only a food scan that was waiting for this needs redoing.
+    if Answered(event == "SPELL_DATA_LOAD_RESULT" and askedSpell or askedItem, arg1, arg2) then
       foodPending = false
       foodScan = nil
-      RequestRefresh()
+      ForgetLists()
+      EventRefresh("item data")
     end
   elseif event == "UNIT_INVENTORY_CHANGED" then
-    if arg1 == "player" then RequestRefresh() end
+    if arg1 == "player" then EventRefresh("gear") end
   else
-    RequestRefresh()
+    EventRefresh(event, true)
   end
 end)
 
@@ -1809,6 +2148,8 @@ SlashCmdList.MAYBUFF = function(msg)
     if ns.RefreshOptions then ns.RefreshOptions() end
   elseif msg == "debug" then
     ns.DebugGroup()
+  elseif msg == "perf" then
+    ns.Perf()
   elseif msg == "reset" then
     ns.ResetPosition()
     print(TAG .. "rows moved back to the middle of the screen.")
